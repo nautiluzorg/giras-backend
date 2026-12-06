@@ -191,6 +191,7 @@ def publish_question_version(
     locked.workflow_status = QuestionVersion.WorkflowStatus.PUBLISHED
     locked.published_at = timezone.now()
     locked.save(update_fields=['workflow_status', 'published_at', 'updated_at'])
+    locked.question.sync_from_version(locked)
 
     _record_transition(
         version=locked,

@@ -31,10 +31,20 @@ class AttemptAdmin(admin.ModelAdmin):
 
 @admin.register(AttemptResponse)
 class AttemptResponseAdmin(admin.ModelAdmin):
-    list_display = ('attempt', 'item', 'selected_option', 'is_correct', 'score', 'answered_at')
+    list_display = (
+        'attempt',
+        'item',
+        'selected_option',
+        'is_correct',
+        'score',
+        'graded_by',
+        'graded_at',
+        'answered_at',
+    )
     list_filter = ('is_correct',)
-    autocomplete_fields = ('attempt', 'item', 'selected_option')
-    readonly_fields = ('answered_at', 'submitted_at')
+    autocomplete_fields = ('attempt', 'item', 'selected_option', 'graded_by')
+    filter_horizontal = ('selected_options',)
+    readonly_fields = ('answered_at', 'submitted_at', 'graded_at')
 
 
 @admin.register(AttemptScore)

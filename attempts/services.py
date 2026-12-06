@@ -24,6 +24,7 @@ from .models import (
 )
 
 
+SCORE_QUANT = Decimal('0.001')
 PERCENT_QUANT = Decimal('0.001')
 STAT_QUANT = Decimal('0.00001')
 
@@ -94,6 +95,7 @@ def save_attempt_response(
     *,
     item_id: int,
     selected_option_id: int | None = None,
+    selected_option_ids: list[int] | None = None,
     answer_text: str = '',
 ) -> AttemptResponse:
     """Save or update a participant response against an active attempt snapshot."""
@@ -121,15 +123,44 @@ def save_attempt_response(
                 )
 
             selected_option = None
-            if selected_option_id is not None:
-                selected_option = AssessmentOptionSnapshot.objects.filter(
-                    pk=selected_option_id,
-                    item_id=item.id,
-                ).first()
-                if selected_option is None:
-                    raise AttemptValidationError(
-                        'Opsi jawaban tidak valid untuk item soal ini.'
+            multi_options = None
+
+            if item.question_type_snapshot == 'MULTIPLE_CHOICE':
+                if selected_option_ids is not None:
+                    unique_ids = list(dict.fromkeys(selected_option_ids))
+                    found_options = list(
+                        AssessmentOptionSnapshot.objects.filter(
+                            pk__in=unique_ids,
+                            item_id=item.id,
+                        )
                     )
+                    if len(found_options) != len(unique_ids):
+                        raise AttemptValidationError(
+                            'Satu atau lebih opsi jawaban tidak valid untuk item soal ini.'
+                        )
+                    multi_options = found_options
+                elif selected_option_id is not None:
+                    option = AssessmentOptionSnapshot.objects.filter(
+                        pk=selected_option_id,
+                        item_id=item.id,
+                    ).first()
+                    if option is None:
+                        raise AttemptValidationError(
+                            'Opsi jawaban tidak valid untuk item soal ini.'
+                        )
+                    multi_options = [option]
+                else:
+                    multi_options = []
+            else:
+                if selected_option_id is not None:
+                    selected_option = AssessmentOptionSnapshot.objects.filter(
+                        pk=selected_option_id,
+                        item_id=item.id,
+                    ).first()
+                    if selected_option is None:
+                        raise AttemptValidationError(
+                            'Opsi jawaban tidak valid untuk item soal ini.'
+                        )
 
             response, _ = AttemptResponse.objects.update_or_create(
                 attempt=locked_attempt,
@@ -139,6 +170,10 @@ def save_attempt_response(
                     'answer_text': answer_text or '',
                 },
             )
+            if multi_options is not None:
+                response.selected_options.set(multi_options)
+            else:
+                response.selected_options.clear()
 
     if expired:
         raise AttemptExpiredError('Waktu pengerjaan ujian telah habis.')
@@ -172,17 +207,66 @@ def submit_attempt(attempt: Attempt) -> tuple[Attempt, AttemptScore]:
     return locked_attempt, score
 
 
+@transaction.atomic
+def grade_attempt_response(
+    response: AttemptResponse,
+    *,
+    grader,
+    score: Decimal,
+    is_correct: bool | None = None,
+    grading_notes: str = '',
+) -> tuple[AttemptResponse, AttemptScore]:
+    """Manually grade a non-objective (or overridden) response and recalculate AttemptScore."""
+    if grader is None:
+        raise AttemptValidationError('Grader wajib diisi.')
+
+    locked_attempt = Attempt.objects.select_for_update().get(pk=response.attempt_id)
+    if locked_attempt.status == Attempt.Status.IN_PROGRESS:
+        raise AttemptStateError(
+            'Attempt masih IN_PROGRESS dan belum dapat dinilai secara manual.'
+        )
+
+    locked_response = (
+        AttemptResponse.objects
+        .select_for_update()
+        .select_related('item')
+        .get(pk=response.pk, attempt_id=locked_attempt.pk)
+    )
+    max_weight = locked_response.item.weight
+    decimal_score = Decimal(str(score)).quantize(SCORE_QUANT, rounding=ROUND_HALF_UP)
+    if decimal_score < Decimal('0') or decimal_score > max_weight:
+        raise AttemptValidationError(
+            f'Skor harus berada antara 0 dan bobot soal ({max_weight}).'
+        )
+
+    locked_response.score = decimal_score
+    locked_response.is_correct = (
+        (decimal_score >= max_weight) if is_correct is None else bool(is_correct)
+    )
+    locked_response.graded_by = grader
+    locked_response.graded_at = timezone.now()
+    locked_response.grading_notes = grading_notes or ''
+    locked_response.save(
+        update_fields=['score', 'is_correct', 'graded_by', 'graded_at', 'grading_notes']
+    )
+
+    attempt_score = score_attempt(locked_attempt)
+    return locked_response, attempt_score
+
+
 def score_attempt(attempt: Attempt) -> AttemptScore:
-    """Score objective responses against immutable assessment snapshots."""
+    """Score objective responses and aggregate manual grades against immutable snapshots."""
     if not attempt.assessment_revision_id:
         raise ValueError('Attempt belum memiliki assessment revision.')
 
     items = list(
-        attempt.assessment_revision.items.order_by('question_order')
+        attempt.assessment_revision.items.prefetch_related('options').order_by('question_order')
     )
     responses = {
         response.item_id: response
-        for response in attempt.responses.select_related('selected_option')
+        for response in attempt.responses.select_related('selected_option').prefetch_related(
+            'selected_options'
+        )
     }
 
     total_score = Decimal('0')
@@ -196,13 +280,45 @@ def score_attempt(attempt: Attempt) -> AttemptScore:
             if response is None:
                 continue
 
+            if response.graded_at is not None:
+                # Preserve manual grading result
+                total_score += response.score
+                continue
+
+            if item.question_type_snapshot == 'MULTIPLE_CHOICE':
+                chosen_options = list(response.selected_options.all())
+                if any(opt.item_id != item.id for opt in chosen_options):
+                    raise ValueError('Jawaban memilih opsi dari item assessment yang berbeda.')
+                if not chosen_options:
+                    continue
+
+                correct_ids = {opt.id for opt in item.options.all() if opt.is_correct_snapshot}
+                chosen_ids = {opt.id for opt in chosen_options}
+                exact_match = chosen_ids == correct_ids
+
+                if item.scoring_rule == 'MULTI_SELECT_PARTIAL' and correct_ids:
+                    hits = len(chosen_ids & correct_ids)
+                    wrong = len(chosen_ids - correct_ids)
+                    ratio = max(Decimal('0'), Decimal(hits - wrong) / Decimal(len(correct_ids)))
+                    response.score = (item.weight * ratio).quantize(
+                        SCORE_QUANT, rounding=ROUND_HALF_UP
+                    )
+                    response.is_correct = exact_match
+                else:
+                    response.is_correct = exact_match
+                    response.score = item.weight if exact_match else Decimal('0')
+
+                response.submitted_at = response.submitted_at or now
+                responses_to_update.append(response)
+                total_score += response.score
+                continue
+
             selected_option = response.selected_option
             if selected_option is not None and selected_option.item_id != item.id:
                 raise ValueError('Jawaban memilih opsi dari item assessment yang berbeda.')
 
             if selected_option is None:
-                # Non-objective response types require a future rubric/manual
-                # grading workflow. Do not fabricate correctness or score.
+                # Non-objective response awaiting manual grading
                 continue
 
             response.is_correct = selected_option.is_correct_snapshot
@@ -233,13 +349,14 @@ def score_attempt(attempt: Attempt) -> AttemptScore:
 
 
 def calculate_ctt_analysis(analysis_run: AssessmentAnalysisRun) -> AssessmentAnalysisRun:
-    """Calculate CTT counts and objective statistics from selected attempts.
+    """Calculate CTT counts, item/distractor stats, and reliability (KR-20 or Cronbach's Alpha).
 
     Conventions:
     - Only SUBMITTED attempts belonging to analysis_run.revision are included.
     - facility_index uses evaluated (non-omitted) responses as denominator.
     - point_biserial uses corrected item-rest total score.
-    - KR-20 evaluates dichotomous item correctness (1/0).
+    - Uses KR-20 for uniform-weight dichotomous items, and Cronbach's Alpha when
+      item weights differ or partial/manual scores are present.
     """
     analysis_run.status = AssessmentAnalysisRun.Status.RUNNING
     analysis_run.error_message = ''
@@ -272,7 +389,9 @@ def calculate_ctt_analysis(analysis_run: AssessmentAnalysisRun) -> AssessmentAna
             AttemptResponse.objects.filter(
                 attempt__in=attempts,
                 item__in=items,
-            ).select_related('selected_option')
+            )
+            .select_related('selected_option')
+            .prefetch_related('selected_options')
         )
         responses_by_item = defaultdict(list)
         responses_by_attempt = defaultdict(dict)
@@ -322,6 +441,9 @@ def calculate_ctt_analysis(analysis_run: AssessmentAnalysisRun) -> AssessmentAna
                 for response in evaluated:
                     if response.selected_option_id:
                         option_counts[response.selected_option_id] += 1
+                    else:
+                        for opt in response.selected_options.all():
+                            option_counts[opt.id] += 1
 
                 for option in item.options.all():
                     selection_count = option_counts[option.id]
@@ -340,13 +462,22 @@ def calculate_ctt_analysis(analysis_run: AssessmentAnalysisRun) -> AssessmentAna
                         },
                     )
 
-            reliability = _quantize_stat(
-                _calculate_kr20(items, attempts, responses_by_attempt)
-            )
+            use_cronbach = _requires_cronbach_alpha(items, response_rows)
+            if use_cronbach:
+                method = 'CRONBACH_ALPHA'
+                reliability = _quantize_stat(
+                    _calculate_cronbach_alpha(items, attempts, responses_by_attempt)
+                )
+            else:
+                method = 'KR-20'
+                reliability = _quantize_stat(
+                    _calculate_kr20(items, attempts, responses_by_attempt)
+                )
+
             ReliabilityStatistic.objects.update_or_create(
                 analysis_run=analysis_run,
                 defaults={
-                    'method': 'KR-20',
+                    'method': method,
                     'coefficient': reliability,
                     'item_count': len(items),
                     'response_count': len(attempts),
@@ -365,12 +496,21 @@ def calculate_ctt_analysis(analysis_run: AssessmentAnalysisRun) -> AssessmentAna
     return analysis_run
 
 
+def _requires_cronbach_alpha(items, response_rows) -> bool:
+    if len({item.weight for item in items}) > 1:
+        return True
+    for response in response_rows:
+        if response.graded_at is not None:
+            return True
+    return False
+
+
 def _calculate_point_biserial(responses, total_scores, item_weight):
     if len(responses) < 2:
         return None
 
     values = [
-        total_scores[response.attempt_id] - (float(item_weight) if response.is_correct else 0)
+        total_scores[response.attempt_id] - float(response.score)
         for response in responses
     ]
     if len(set(values)) < 2:
@@ -420,3 +560,33 @@ def _calculate_kr20(items, attempts, responses_by_attempt):
 
     item_count = len(items)
     return Decimal(str((item_count / (item_count - 1)) * (1 - pq_sum / variance_total)))
+
+
+def _calculate_cronbach_alpha(items, attempts, responses_by_attempt):
+    if len(items) < 2 or len(attempts) < 2:
+        return None
+
+    matrix = []
+    totals = []
+    for attempt in attempts:
+        row = []
+        for item in items:
+            response = responses_by_attempt[attempt.id].get(item.id)
+            row.append(float(response.score) if response else 0.0)
+        matrix.append(row)
+        totals.append(sum(row))
+
+    n = len(totals)
+    mean_total = sum(totals) / n
+    variance_total = sum((t - mean_total) ** 2 for t in totals) / n
+    if variance_total == 0:
+        return None
+
+    item_variance_sum = 0.0
+    for idx in range(len(items)):
+        col = [row[idx] for row in matrix]
+        col_mean = sum(col) / n
+        item_variance_sum += sum((v - col_mean) ** 2 for v in col) / n
+
+    k = len(items)
+    return Decimal(str((k / (k - 1)) * (1 - item_variance_sum / variance_total)))

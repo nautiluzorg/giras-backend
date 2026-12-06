@@ -4,6 +4,9 @@ from .views import (
     AttemptDetailAPIView,
     AttemptQuestionListAPIView,
     AttemptResultAPIView,
+    CTTAnalysisRunDetailAPIView,
+    CreateCTTAnalysisRunAPIView,
+    GradeAttemptResponseAPIView,
     SaveAttemptResponseAPIView,
     StartAttemptAPIView,
     SubmitAttemptAPIView,
@@ -32,6 +35,11 @@ urlpatterns = [
         name='save-attempt-response',
     ),
     path(
+        '<int:attempt_id>/responses/<int:response_id>/grade/',
+        GradeAttemptResponseAPIView.as_view(),
+        name='grade-attempt-response',
+    ),
+    path(
         '<int:attempt_id>/submit/',
         SubmitAttemptAPIView.as_view(),
         name='submit-attempt',
@@ -40,5 +48,15 @@ urlpatterns = [
         '<int:attempt_id>/result/',
         AttemptResultAPIView.as_view(),
         name='attempt-result',
+    ),
+    path(
+        'revisions/<int:revision_id>/analysis-runs/',
+        CreateCTTAnalysisRunAPIView.as_view(),
+        name='create-ctt-analysis-run',
+    ),
+    path(
+        'analysis-runs/<int:run_id>/',
+        CTTAnalysisRunDetailAPIView.as_view(),
+        name='ctt-analysis-run-detail',
     ),
 ]

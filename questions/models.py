@@ -388,6 +388,53 @@ class Question(models.Model):
         self.updated_at = now
         super().save(*args, **kwargs)
 
+    @property
+    def latest_version(self):
+        return self.versions.order_by('-version_number').first()
+
+    @property
+    def published_version(self):
+        return (
+            self.versions
+            .filter(workflow_status=QuestionVersion.WorkflowStatus.PUBLISHED)
+            .order_by('-version_number')
+            .first()
+        )
+
+    def sync_from_version(self, version):
+        """Mirror summary fields from the authoritative QuestionVersion (SSoT)."""
+        self.question_text = version.question_text
+        self.explanation = version.explanation
+        self.question_type = version.question_type
+        self.difficulty = version.difficulty
+        self.language = version.language
+        self.is_ai_generated = version.is_ai_generated
+        self.category_id = version.category_id
+        self.subject_id = version.subject_id
+        self.topic_id = version.topic_id
+        self.subtopic_id = version.subtopic_id
+        self.cognitive_level_id = version.cognitive_level_id
+        self.knowledge_dimension_id = version.knowledge_dimension_id
+        self.source_id = version.source_id
+        self.save(
+            update_fields=[
+                'question_text',
+                'explanation',
+                'question_type',
+                'difficulty',
+                'language',
+                'is_ai_generated',
+                'category',
+                'subject',
+                'topic',
+                'subtopic',
+                'cognitive_level',
+                'knowledge_dimension',
+                'source',
+                'updated_at',
+            ]
+        )
+
     def __str__(self):
         exam_label = self.exam.title if self.exam_id else 'Question Bank'
         return f'{exam_label} - Question {self.order}'

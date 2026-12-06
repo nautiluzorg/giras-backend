@@ -52,5 +52,5 @@ class AssessmentRevisionSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
-    def get_item_count(self, obj):
+    def get_item_count(self, obj) -> int:
         return obj.items.count()

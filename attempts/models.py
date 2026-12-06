@@ -93,9 +93,23 @@ class AttemptResponse(models.Model):
         null=True,
         blank=True,
     )
+    selected_options = models.ManyToManyField(
+        'exams.AssessmentOptionSnapshot',
+        blank=True,
+        related_name='multi_select_responses',
+    )
     answer_text = models.TextField(blank=True)
     is_correct = models.BooleanField(null=True, blank=True)
     score = models.DecimalField(max_digits=10, decimal_places=3, default=0)
+    graded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='graded_attempt_responses',
+        null=True,
+        blank=True,
+    )
+    graded_at = models.DateTimeField(null=True, blank=True)
+    grading_notes = models.TextField(blank=True)
     answered_at = models.DateTimeField(auto_now=True)
     submitted_at = models.DateTimeField(null=True, blank=True)
 

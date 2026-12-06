@@ -6,7 +6,7 @@ from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from config.permissions import ROLE_ADMIN, ROLE_PARTICIPANT, assign_role
+from config.permissions import ROLE_ADMIN, ROLE_PARTICIPANT, ROLE_REVIEWER, assign_role
 from exams.models import AssessmentRevision, Exam
 from exams.services import publish_assessment_revision
 from questions.models import Question, QuestionVersion, QuestionVersionOption
@@ -352,10 +352,168 @@ class AttemptLifecycleAndScoringTests(TestCase):
         self.assertIsNotNone(run.completed_at)
         self.assertEqual(run.item_statistics.count(), 2)
         self.assertEqual(run.distractor_statistics.count(), 4)
-        self.assertEqual(run.reliability.method, 'KR-20')
+        # Varying weights (2.0 and 1.0) automatically use Cronbach's Alpha
+        self.assertEqual(run.reliability.method, 'CRONBACH_ALPHA')
         self.assertIsNotNone(run.reliability.coefficient)
 
         stat1 = run.item_statistics.get(item=item1)
         self.assertEqual(stat1.valid_responses, 3)
         self.assertEqual(stat1.correct_responses, 2)
         self.assertEqual(stat1.facility_index, Decimal('0.66667'))
+
+        # Trigger & inspect CTT analysis via HTTP API (Admin triggers, Reviewer/Admin reads)
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=self.admin)
+        api_run = admin_client.post(
+            f'/api/attempts/revisions/{self.revision.id}/analysis-runs/',
+            data={},
+            format='json',
+        )
+        self.assertEqual(api_run.status_code, 201)
+        self.assertEqual(api_run.data['status'], AssessmentAnalysisRun.Status.COMPLETED)
+        self.assertEqual(api_run.data['reliability']['method'], 'CRONBACH_ALPHA')
+
+        detail_run = admin_client.get(f"/api/attempts/analysis-runs/{api_run.data['id']}/")
+        self.assertEqual(detail_run.status_code, 200)
+        self.assertEqual(len(detail_run.data['item_statistics']), 2)
+
+        # Uniform-weight dichotomous revision uses KR-20
+        equal_exam = Exam.objects.create(title='Equal Weight KR-20 Exam', duration=30)
+        equal_rev = publish_assessment_revision(
+            AssessmentRevision.objects.create(exam=equal_exam, revision_number=1),
+            item_specs=[
+                {'question_version': self.v1, 'weight': Decimal('1.000')},
+                {'question_version': self.v2, 'weight': Decimal('1.000')},
+            ],
+        )
+        eq_i1, eq_i2 = equal_rev.items.get(question_order=1), equal_rev.items.get(question_order=2)
+        eq_o1c, eq_o1w = eq_i1.options.get(option_order=1), eq_i1.options.get(option_order=2)
+        eq_o2w, eq_o2c = eq_i2.options.get(option_order=1), eq_i2.options.get(option_order=2)
+        for o1, o2 in [(eq_o1c, eq_o2c), (eq_o1c, eq_o2w), (eq_o1w, eq_o2w)]:
+            att = Attempt.objects.create(
+                exam=equal_exam,
+                assessment_revision=equal_rev,
+                status=Attempt.Status.SUBMITTED,
+            )
+            AttemptResponse.objects.create(attempt=att, item=eq_i1, selected_option=o1)
+            AttemptResponse.objects.create(attempt=att, item=eq_i2, selected_option=o2)
+            score_attempt(att)
+        kr20_res = admin_client.post(
+            f'/api/attempts/revisions/{equal_rev.id}/analysis-runs/',
+            data={},
+            format='json',
+        )
+        self.assertEqual(kr20_res.status_code, 201)
+        self.assertEqual(kr20_res.data['reliability']['method'], 'KR-20')
+
+    def test_multiple_choice_scoring_and_essay_manual_grading_flow(self):
+        mc_question = Question.objects.create(
+            exam=None,
+            question_text='Pilih bilangan prima:',
+            order=1,
+            question_type=Question.QuestionType.MULTIPLE_CHOICE,
+        )
+        mc_version = QuestionVersion.objects.create(
+            question=mc_question,
+            version_number=1,
+            workflow_status=QuestionVersion.WorkflowStatus.PUBLISHED,
+            question_text='Pilih bilangan prima:',
+            question_type=Question.QuestionType.MULTIPLE_CHOICE,
+        )
+        QuestionVersionOption.objects.create(version=mc_version, option_text='2', order=1, is_correct=True)
+        QuestionVersionOption.objects.create(version=mc_version, option_text='3', order=2, is_correct=True)
+        QuestionVersionOption.objects.create(version=mc_version, option_text='4', order=3, is_correct=False)
+
+        essay_question = Question.objects.create(
+            exam=None,
+            question_text='Jelaskan teorema Pythagoras.',
+            order=2,
+            question_type=Question.QuestionType.ESSAY,
+        )
+        essay_version = QuestionVersion.objects.create(
+            question=essay_question,
+            version_number=1,
+            workflow_status=QuestionVersion.WorkflowStatus.PUBLISHED,
+            question_text='Jelaskan teorema Pythagoras.',
+            question_type=Question.QuestionType.ESSAY,
+        )
+
+        mixed_exam = Exam.objects.create(title='Mixed Exam', duration=60)
+        mixed_rev = publish_assessment_revision(
+            AssessmentRevision.objects.create(exam=mixed_exam, revision_number=1),
+            item_specs=[
+                {
+                    'question_version': mc_version,
+                    'weight': Decimal('4.000'),
+                    'scoring_rule': 'MULTI_SELECT_PARTIAL',
+                },
+                {
+                    'question_version': essay_version,
+                    'weight': Decimal('6.000'),
+                },
+            ],
+        )
+
+        start = self.client.post(f'/api/attempts/exams/{mixed_exam.id}/start/', format='json')
+        attempt_id = start.data['id']
+        qs = self.client.get(f'/api/attempts/{attempt_id}/questions/').data
+        mc_item, essay_item = qs[0], qs[1]
+
+        # Participant selects 1 of 2 correct options (partial credit = 2.000 / 4.000)
+        opt_2 = mc_item['options'][0]['id']
+        save_mc = self.client.post(
+            f'/api/attempts/{attempt_id}/responses/',
+            data={'item_id': mc_item['id'], 'selected_option_ids': [opt_2]},
+            format='json',
+        )
+        self.assertEqual(save_mc.status_code, 200)
+        self.assertEqual(save_mc.data['selected_option_ids'], [opt_2])
+
+        save_essay = self.client.post(
+            f'/api/attempts/{attempt_id}/responses/',
+            data={'item_id': essay_item['id'], 'answer_text': 'a^2 + b^2 = c^2'},
+            format='json',
+        )
+        self.assertEqual(save_essay.status_code, 200)
+        essay_response_id = save_essay.data['id']
+
+        # Submit -> MC partial score = 2.000, Essay = 0 pending manual grading
+        sub = self.client.post(f'/api/attempts/{attempt_id}/submit/', format='json')
+        self.assertEqual(sub.status_code, 200)
+        self.assertEqual(sub.data['score']['total_score'], '2.000')
+        self.assertEqual(sub.data['score']['max_score'], '10.000')
+
+        # Participant cannot grade own essay (403)
+        self.assertEqual(
+            self.client.post(
+                f'/api/attempts/{attempt_id}/responses/{essay_response_id}/grade/',
+                data={'score': '6.000'},
+                format='json',
+            ).status_code,
+            403,
+        )
+
+        # Reviewer grades essay -> score exceeds weight (7 > 6) rejected with 400
+        reviewer = User.objects.create_user(username='grader1', password='password123')
+        assign_role(reviewer, ROLE_REVIEWER)
+        rev_client = APIClient()
+        rev_client.force_authenticate(user=reviewer)
+        self.assertEqual(
+            rev_client.post(
+                f'/api/attempts/{attempt_id}/responses/{essay_response_id}/grade/',
+                data={'score': '7.000'},
+                format='json',
+            ).status_code,
+            400,
+        )
+
+        # Valid manual grade (5.000 / 6.000) recalculates total_score = 7.000 (70%)
+        grade_res = rev_client.post(
+            f'/api/attempts/{attempt_id}/responses/{essay_response_id}/grade/',
+            data={'score': '5.000', 'grading_notes': 'Penjelasan cukup baik'},
+            format='json',
+        )
+        self.assertEqual(grade_res.status_code, 200)
+        self.assertEqual(grade_res.data['score']['total_score'], '7.000')
+        self.assertEqual(grade_res.data['score']['percentage'], '70.000')
+        self.assertEqual(grade_res.data['response']['graded_by'], reviewer.id)

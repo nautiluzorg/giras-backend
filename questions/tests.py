@@ -750,3 +750,21 @@ class AIGenerationProviderAndReviewWorkflowTests(TestCase):
         self.assertEqual(branch_res.data['version_number'], 2)
         self.assertEqual(branch_res.data['workflow_status'], QuestionVersion.WorkflowStatus.DRAFT)
         self.assertEqual(len(branch_res.data['options']), 3)
+
+        # Publishing v2 synchronizes parent Question summary fields (SSoT)
+        v2_id = branch_res.data['id']
+        self.client.patch(
+            f'/api/questions/versions/{v2_id}/',
+            data={'question_text': 'Berapakah hasil 10 + 5 (versi 2)?'},
+            format='json',
+        )
+        self.client.post(f'/api/questions/versions/{v2_id}/submit-review/', format='json')
+        reviewer_client.post(
+            f'/api/questions/versions/{v2_id}/reviews/',
+            data={'decision': QuestionReview.Decision.APPROVED},
+            format='json',
+        )
+        reviewer_client.post(f'/api/questions/versions/{v2_id}/publish/', format='json')
+        parent_question = Question.objects.get(pk=question_id)
+        self.assertEqual(parent_question.question_text, 'Berapakah hasil 10 + 5 (versi 2)?')
+        self.assertEqual(parent_question.published_version.id, v2_id)

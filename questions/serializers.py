@@ -198,7 +198,7 @@ class QuestionVersionListSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
-    def get_option_count(self, obj):
+    def get_option_count(self, obj) -> int:
         return obj.options.count()
 
 

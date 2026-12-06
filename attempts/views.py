@@ -5,24 +5,33 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from config.permissions import (
+    IsAdminRole,
+    IsInternalStaff,
     IsParticipantOrAdmin,
+    IsReviewerOrAdmin,
     can_access_attempt,
     is_admin_user,
 )
-from exams.models import Exam
+from exams.models import AssessmentRevision, Exam
 
-from .models import Attempt, AttemptScore
+from .models import AssessmentAnalysisRun, Attempt, AttemptResponse, AttemptScore
 from .serializers import (
+    AssessmentAnalysisRunSerializer,
     AttemptQuestionSnapshotSerializer,
     AttemptResponseSavedSerializer,
     AttemptScoreSerializer,
     AttemptSerializer,
+    CreateAnalysisRunInputSerializer,
+    GradedAttemptResponseSerializer,
+    ManualGradeInputSerializer,
     SaveAttemptResponseInputSerializer,
     StartAttemptInputSerializer,
 )
 from .services import (
     AttemptStateError,
     AttemptValidationError,
+    calculate_ctt_analysis,
+    grade_attempt_response,
     save_attempt_response,
     score_attempt,
     start_attempt,
@@ -127,7 +136,7 @@ class AttemptQuestionListAPIView(APIView):
         )
         responses_by_item = {
             response.item_id: response
-            for response in attempt.responses.all()
+            for response in attempt.responses.prefetch_related('selected_options')
         }
         serializer = AttemptQuestionSnapshotSerializer(
             items,
@@ -154,6 +163,7 @@ class SaveAttemptResponseAPIView(APIView):
                 attempt,
                 item_id=validated['item_id'],
                 selected_option_id=validated.get('selected_option_id'),
+                selected_option_ids=validated.get('selected_option_ids'),
                 answer_text=validated.get('answer_text', ''),
             )
         except AttemptStateError as exc:
@@ -246,7 +256,7 @@ class AttemptResultAPIView(APIView):
         items = attempt.assessment_revision.items.order_by('question_order')
         responses_by_item = {
             response.item_id: response
-            for response in attempt.responses.all()
+            for response in attempt.responses.prefetch_related('selected_options')
         }
 
         item_results = []
@@ -259,9 +269,14 @@ class AttemptResultAPIView(APIView):
                 'question_text': item.question_text_snapshot,
                 'weight': str(item.weight),
                 'selected_option_id': response.selected_option_id if response else None,
+                'selected_option_ids': (
+                    [opt.id for opt in response.selected_options.all()] if response else []
+                ),
                 'answer_text': response.answer_text if response else '',
                 'is_correct': response.is_correct if response else None,
                 'score': str(response.score) if response else '0.000',
+                'graded_at': response.graded_at if response else None,
+                'grading_notes': response.grading_notes if response else '',
                 'explanation': item.explanation_snapshot,
             })
 
@@ -271,5 +286,104 @@ class AttemptResultAPIView(APIView):
                 'score': AttemptScoreSerializer(score).data,
                 'items': item_results,
             },
+            status=status.HTTP_200_OK,
+        )
+
+
+class GradeAttemptResponseAPIView(APIView):
+    permission_classes = [IsReviewerOrAdmin]
+
+    @extend_schema(
+        request=ManualGradeInputSerializer,
+        responses=dict,
+    )
+    def post(self, request, attempt_id, response_id):
+        response_obj = get_object_or_404(
+            AttemptResponse,
+            pk=response_id,
+            attempt_id=attempt_id,
+        )
+        input_serializer = ManualGradeInputSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        validated = input_serializer.validated_data
+
+        try:
+            graded_response, updated_score = grade_attempt_response(
+                response_obj,
+                grader=request.user,
+                score=validated['score'],
+                is_correct=validated.get('is_correct'),
+                grading_notes=validated.get('grading_notes', ''),
+            )
+        except AttemptStateError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+        except AttemptValidationError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(
+            {
+                'response': GradedAttemptResponseSerializer(graded_response).data,
+                'score': AttemptScoreSerializer(updated_score).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class CreateCTTAnalysisRunAPIView(APIView):
+    permission_classes = [IsAdminRole]
+
+    @extend_schema(
+        request=CreateAnalysisRunInputSerializer,
+        responses={201: AssessmentAnalysisRunSerializer},
+    )
+    def post(self, request, revision_id):
+        revision = get_object_or_404(AssessmentRevision, pk=revision_id)
+        input_serializer = CreateAnalysisRunInputSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        attempt_ids = input_serializer.validated_data.get('attempt_ids')
+
+        attempts_qs = Attempt.objects.filter(
+            assessment_revision=revision,
+            status=Attempt.Status.SUBMITTED,
+        )
+        if attempt_ids is not None:
+            attempts_qs = attempts_qs.filter(id__in=attempt_ids)
+
+        run = AssessmentAnalysisRun.objects.create(
+            revision=revision,
+            created_by=request.user,
+        )
+        run.attempts.set(attempts_qs)
+
+        try:
+            calculate_ctt_analysis(run)
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        run = (
+            AssessmentAnalysisRun.objects
+            .select_related('reliability')
+            .prefetch_related('item_statistics__item', 'distractor_statistics__option')
+            .get(pk=run.pk)
+        )
+        return Response(
+            AssessmentAnalysisRunSerializer(run).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class CTTAnalysisRunDetailAPIView(APIView):
+    permission_classes = [IsInternalStaff]
+
+    @extend_schema(responses=AssessmentAnalysisRunSerializer)
+    def get(self, request, run_id):
+        run = get_object_or_404(
+            AssessmentAnalysisRun.objects
+            .select_related('reliability')
+            .prefetch_related('item_statistics__item', 'distractor_statistics__option'),
+            pk=run_id,
+        )
+        return Response(
+            AssessmentAnalysisRunSerializer(run).data,
             status=status.HTTP_200_OK,
         )
