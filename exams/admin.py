@@ -30,16 +30,34 @@ class AssessmentOptionSnapshotInline(admin.TabularInline):
 
 @admin.register(AssessmentItemSnapshot)
 class AssessmentItemSnapshotAdmin(admin.ModelAdmin):
-    list_display = ('revision', 'question_order', 'question_version', 'weight', 'frozen_at')
-    list_filter = ('revision__exam',)
+    list_display = (
+        'revision',
+        'question_order',
+        'question_type_snapshot',
+        'question_version',
+        'weight',
+        'frozen_at',
+    )
+    list_filter = ('revision__exam', 'question_type_snapshot')
     search_fields = ('question_text_snapshot',)
     autocomplete_fields = ('revision', 'question_version')
     readonly_fields = (
+        'question_type_snapshot',
         'question_text_snapshot',
         'explanation_snapshot',
         'frozen_at',
     )
     inlines = (AssessmentOptionSnapshotInline,)
+
+    def has_change_permission(self, request, obj=None):
+        if obj is not None and obj.revision.is_frozen:
+            return False
+        return super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        if obj is not None and obj.revision.is_frozen:
+            return False
+        return super().has_delete_permission(request, obj)
 
 
 @admin.register(AssessmentOptionSnapshot)
@@ -55,6 +73,16 @@ class AssessmentOptionSnapshotAdmin(admin.ModelAdmin):
         'option_order',
         'is_correct_snapshot',
     )
+
+    def has_change_permission(self, request, obj=None):
+        if obj is not None and obj.item.revision.is_frozen:
+            return False
+        return super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        if obj is not None and obj.item.revision.is_frozen:
+            return False
+        return super().has_delete_permission(request, obj)
 
 
 @admin.register(AssessmentRevision)

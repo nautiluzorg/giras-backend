@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 
 
@@ -138,6 +139,16 @@ class AssessmentRevision(models.Model):
                 name='uniq_assessment_revision_number',
             ),
         ]
+        indexes = [
+            models.Index(
+                fields=['exam', 'status', 'revision_number'],
+                name='idx_rev_exam_status_num',
+            ),
+        ]
+
+    @property
+    def is_frozen(self) -> bool:
+        return self.status in {self.Status.PUBLISHED, self.Status.RETIRED}
 
     def __str__(self):
         return f'{self.exam.title} revision {self.revision_number}'
@@ -157,6 +168,7 @@ class AssessmentItemSnapshot(models.Model):
     question_order = models.PositiveIntegerField()
     weight = models.DecimalField(max_digits=8, decimal_places=3, default=1)
     scoring_rule = models.CharField(max_length=50, default='SINGLE_CORRECT')
+    question_type_snapshot = models.CharField(max_length=30, default='SINGLE_CHOICE')
     question_text_snapshot = models.TextField()
     explanation_snapshot = models.TextField(blank=True)
     frozen_at = models.DateTimeField(auto_now_add=True)
@@ -169,6 +181,30 @@ class AssessmentItemSnapshot(models.Model):
                 name='uniq_assessment_item_order',
             ),
         ]
+
+    def _ensure_revision_mutable(self):
+        if self.revision_id:
+            status = (
+                AssessmentRevision.objects
+                .filter(pk=self.revision_id)
+                .values_list('status', flat=True)
+                .first()
+            )
+            if status in {
+                AssessmentRevision.Status.PUBLISHED,
+                AssessmentRevision.Status.RETIRED,
+            }:
+                raise ValidationError(
+                    'Snapshot item tidak boleh dibuat, diubah, atau dihapus setelah revision dipublish.'
+                )
+
+    def save(self, *args, **kwargs):
+        self._ensure_revision_mutable()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self._ensure_revision_mutable()
+        return super().delete(*args, **kwargs)
 
     def __str__(self):
         return f'{self.revision} - Item {self.question_order}'
@@ -197,6 +233,30 @@ class AssessmentOptionSnapshot(models.Model):
                 name='uniq_assessment_option_order',
             ),
         ]
+
+    def _ensure_revision_mutable(self):
+        if self.item_id:
+            status = (
+                AssessmentItemSnapshot.objects
+                .filter(pk=self.item_id)
+                .values_list('revision__status', flat=True)
+                .first()
+            )
+            if status in {
+                AssessmentRevision.Status.PUBLISHED,
+                AssessmentRevision.Status.RETIRED,
+            }:
+                raise ValidationError(
+                    'Snapshot opsi tidak boleh dibuat, diubah, atau dihapus setelah revision dipublish.'
+                )
+
+    def save(self, *args, **kwargs):
+        self._ensure_revision_mutable()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self._ensure_revision_mutable()
+        return super().delete(*args, **kwargs)
 
     def __str__(self):
         return f'{self.item} - Option {self.option_order}'
