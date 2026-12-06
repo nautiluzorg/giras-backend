@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 from exams.models import Exam
 
 
@@ -27,6 +28,7 @@ class Attempt(models.Model):
     participant_id = models.PositiveBigIntegerField(
         null=True,
         blank=True,
+        db_index=True,
     )
 
     status = models.CharField(
@@ -39,10 +41,35 @@ class Attempt(models.Model):
         auto_now_add=True,
     )
 
+    expires_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
     finished_at = models.DateTimeField(
         null=True,
         blank=True,
     )
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=['exam', 'participant_id', 'status'],
+                name='idx_attempt_exam_part_status',
+            ),
+            models.Index(
+                fields=['exam', 'status'],
+                name='idx_attempt_exam_status',
+            ),
+        ]
+
+    def is_expired(self, now=None) -> bool:
+        if self.status == self.Status.EXPIRED:
+            return True
+        if self.expires_at is None:
+            return False
+        current_time = now or timezone.now()
+        return current_time >= self.expires_at
 
     def __str__(self):
         return f'Attempt #{self.id} - {self.exam.title}'

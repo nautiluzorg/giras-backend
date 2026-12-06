@@ -13,11 +13,20 @@ from .models import (
 
 @admin.register(Attempt)
 class AttemptAdmin(admin.ModelAdmin):
-    list_display = ('id', 'exam', 'assessment_revision', 'participant_id', 'status', 'started_at', 'finished_at')
+    list_display = (
+        'id',
+        'exam',
+        'assessment_revision',
+        'participant_id',
+        'status',
+        'started_at',
+        'expires_at',
+        'finished_at',
+    )
     list_filter = ('status', 'exam')
     search_fields = ('id', 'participant_id')
     autocomplete_fields = ('exam', 'assessment_revision')
-    readonly_fields = ('started_at', 'finished_at')
+    readonly_fields = ('started_at', 'expires_at', 'finished_at')
 
 
 @admin.register(AttemptResponse)
