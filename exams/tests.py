@@ -329,3 +329,14 @@ class AssessmentPublishAndImmutabilityTests(TestCase):
         revs_res = self.client.get(f'/api/exams/{new_exam_id}/revisions/')
         self.assertEqual(revs_res.status_code, 200)
         self.assertEqual(len(revs_res.data), 1)
+
+    def test_seed_demo_command_is_idempotent(self):
+        call_command('seed_demo')
+        call_command('seed_demo')
+
+        demo_exam = Exam.objects.get(title='Tryout Demo GIRAS 2026')
+        published_revs = demo_exam.revisions.filter(status=AssessmentRevision.Status.PUBLISHED)
+        self.assertEqual(published_revs.count(), 1)
+        self.assertEqual(published_revs.first().items.count(), 3)
+        self.assertTrue(User.objects.filter(username='peserta_demo').exists())
+        self.assertTrue(User.objects.filter(username='admin_demo').exists())
