@@ -1,8 +1,8 @@
 # GIRAS Backend - Project Context
 
-Catatan konteks terakhir project agar pekerjaan dapat dilanjutkan pada hari berikutnya.
+Catatan konteks terakhir project agar pekerjaan dapat dilanjutkan pada sesi berikutnya.
 
-Tanggal catatan terakhir: 2026-11-17
+Tanggal catatan terakhir: 2026-12-06
 Branch: `main`
 Root project: `/home/androidlinux/PROJECT GIRAS/giras-backend`
 
@@ -12,9 +12,9 @@ GIRAS Backend adalah backend platform online assessment digital berbasis Django 
 
 Domain utama:
 
-- `questions`: bank soal, metadata, versi soal, review, audit, dan AI-generated question workflow.
-- `exams`: exam, blueprint, aturan pemilihan soal, revision, dan immutable assessment snapshot.
-- `attempts`: pengerjaan peserta, response, scoring, dan analisis statistik CTT.
+- `questions`: bank soal, metadata, versi soal, review manual, audit, dan AI-generated question workflow (Google AI Studio / Gemini).
+- `exams`: exam, blueprint, aturan pemilihan soal, revision, service publish snapshot, dan immutable assessment snapshot.
+- `attempts`: pengerjaan peserta, deadline/expiration, response, objective scoring, dan analisis statistik CTT.
 
 Arsitektur yang dipilih adalah modular monolith Django. Belum diarahkan ke microservices.
 
@@ -22,408 +22,187 @@ Arsitektur yang dipilih adalah modular monolith Django. Belum diarahkan ke micro
 
 ```text
 config/
-  settings.py       Konfigurasi Django dan database
+  settings.py       Konfigurasi Django, MySQL, CORS, dan Gemini via python-dotenv (.env)
   urls.py           Routing utama API dan admin
   asgi.py
   wsgi.py
 
 questions/
   models.py         Bank soal, metadata, versioning, review, audit, AI generation
-  serializers.py
-  views.py
+  serializers.py    Serializer snapshot delivery, AI generation, dan review workflow
+  views.py          Endpoint snapshot soal exam, AI generation, dan review workflow
   urls.py
   admin.py
   services/
     __init__.py
-    ai_generation.py
+    ai_generation.py        Validasi, normalisasi, dan import idempotent kandidat AI ke DRAFT
+    review.py               State machine review manual, status history, dan audit log
+    providers/
+      __init__.py
+      prompts.py            System prompt berversi (question-generation-v1) & builder prompt
+      google_ai_studio.py   Adapter Google Gemini API dengan Pydantic structured output
   migrations/
   tests.py
 
 exams/
-  models.py         Exam, blueprint, revision, item/option snapshot
+  models.py         Exam, blueprint, revision, immutable item/option snapshot (+ immutability guard)
+  services.py       publish_assessment_revision & get_active_revision
   serializers.py
-  views.py
+  views.py          Exam list/detail (filter is_active=True) & publish revision
   urls.py
   admin.py
   migrations/
   tests.py
 
 attempts/
-  models.py         Attempt, response, score, CTT analysis
+  models.py         Attempt (+ expires_at & index), response, score, CTT analysis
+  services.py       Start/expire/save/submit attempt, objective scoring, dan CTT analysis
   serializers.py
-  views.py
+  views.py          Alur peserta end-to-end berbasis snapshot
   urls.py
-  services.py       Scoring dan analisis CTT
   admin.py
   migrations/
   tests.py
 
+.env                Konfigurasi lokal (di-ignore git)
+.env.example        Template environment variable (terlacak git)
 manage.py
 requirements.txt
 PROJECT_CONTEXT.md
 ```
 
-## Alur domain yang direncanakan
+## Alur domain yang sudah berjalan end-to-end
 
 ```text
-AI / author membuat soal
+Team mengisi form generate soal (POST /api/questions/ai-generation/)
     ↓
-Question + QuestionVersion DRAFT
+Backend membuat AIGenerationRun (RUNNING) + gabungkan system prompt v1 & input form
     ↓
-Review manual oleh team
+Google Gemini API dipanggil dari backend (structured JSON via Pydantic)
     ↓
-QuestionVersion APPROVED / PUBLISHED
+Response disimpan → dipecah ke AIGenerationCandidate → divalidasi
     ↓
-AssessmentRevision
+Kandidat valid diimport idempotent menjadi Question + QuestionVersion (DRAFT) + audit/history
     ↓
-AssessmentItemSnapshot + AssessmentOptionSnapshot
+Review manual (submit-review → reviews [COMMENTED/REVISION_REQUIRED/APPROVED/REJECTED] → publish)
     ↓
-Attempt peserta
+QuestionVersion PUBLISHED (tetap di bank soal)
     ↓
-AttemptResponse
+Publish AssessmentRevision (POST /api/exams/revisions/<id>/publish/)
     ↓
-AttemptScore dan laporan analisis
+Salinan immutable dibuat di AssessmentItemSnapshot + AssessmentOptionSnapshot
+(revision PUBLISHED sebelumnya otomatis menjadi RETIRED)
+    ↓
+Peserta Start Attempt → Get Snapshot Questions → Save Answers → Submit → Score → Get Result
+    ↓
+Analisis statistik CTT (ItemStatistic, DistractorStatistic, ReliabilityStatistic KR-20)
 ```
 
-Snapshot berarti salinan resmi soal saat revision dipublish. Perubahan pada soal asli tidak boleh mengubah histori peserta. Jika ada perubahan soal untuk ujian berikutnya, buat `AssessmentRevision` baru.
+Snapshot berarti salinan resmi soal saat revision dipublish. Perubahan pada soal asli tidak mengubah histori peserta, dan snapshot pada revision `PUBLISHED`/`RETIRED` diproteksi oleh model guard (`ValidationError`) serta Django Admin.
 
-## Fitur yang sudah tersedia
+## Konfigurasi environment
 
-### Questions
+Project menggunakan `python-dotenv` yang memuat file `.env` dari root project di `config/settings.py`:
 
-- `Question` untuk soal legacy dan soal reusable.
-- `QuestionBank` dan `QuestionBankItem`.
-- Metadata assessment: category, subject, topic, subtopic, competency, learning objective, cognitive level, knowledge dimension, tag, dan source.
-- `QuestionVersion` dengan workflow:
-  - `LEGACY_IMPORTED`
-  - `DRAFT`
-  - `PENDING_REVIEW`
-  - `REVISION_REQUIRED`
-  - `APPROVED`
-  - `PUBLISHED`
-  - `RETIRED`
-- `QuestionVersionOption`.
-- `QuestionReview`, `QuestionStatusHistory`, dan `QuestionAuditLog`.
+- `DJANGO_SECRET_KEY` (wajib)
+- `DJANGO_DEBUG`
+- `DJANGO_ALLOWED_HOSTS`
+- `DB_ENGINE`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`
+- `CORS_ALLOWED_ORIGINS`
+- `GEMINI_API_KEY` (diisi di `.env` untuk memanggil Gemini API secara live; tidak pernah diterima dari client)
+- `GEMINI_MODEL` (default: `gemini-2.5-flash`)
 
-### Exams
-
-- `Exam`.
-- `AssessmentBlueprint`.
-- `BlueprintRule`.
-- `AssessmentRevision`.
-- `AssessmentItemSnapshot`.
-- `AssessmentOptionSnapshot`.
-
-### Attempts
-
-- `Attempt` dengan status `IN_PROGRESS`, `SUBMITTED`, dan `EXPIRED`.
-- `AttemptResponse`.
-- `AttemptScore`.
-- `AssessmentAnalysisRun`.
-- `ItemStatistic`.
-- `DistractorStatistic`.
-- `ReliabilityStatistic` dengan metode KR-20.
-
-## AI question workflow yang sudah dibuat
-
-Model baru di `questions/models.py`:
-
-### `AIGenerationRun`
-
-Mencatat satu batch proses AI:
-
-- provider
-- model name
-- prompt template version
-- prompt text
-- input context
-- request/response payload
-- provider request ID
-- status
-- candidate count
-- creator
-- timestamp
-- error message
-
-Provider awal yang disiapkan: `GOOGLE_AI_STUDIO`.
-
-### `AIGenerationCandidate`
-
-Mencatat satu kandidat soal dari batch AI:
-
-- nomor kandidat
-- raw payload
-- normalized payload
-- validation errors
-- status `GENERATED`, `VALIDATED`, `IMPORTED`, atau `REJECTED`
-- relasi ke `QuestionVersion` hasil import
-
-Service ada di:
-
-```text
-questions/services/ai_generation.py
-```
-
-Fungsi utama:
-
-- `normalize_question_payload(payload)`
-- `validate_generation_candidate(candidate)`
-- `import_candidate_as_draft(candidate, created_by=None)`
-
-Payload internal saat ini mendukung format:
-
-```json
-{
-  "question_text": "Berapakah hasil 2 + 2?",
-  "question_type": "SINGLE_CHOICE",
-  "difficulty": "EASY",
-  "language": "id",
-  "explanation": "Hasil penjumlahan adalah 4.",
-  "options": [
-    {"option_text": "3", "is_correct": false},
-    {"option_text": "4", "is_correct": true}
-  ]
-}
-```
-
-Kandidat yang valid akan dibuat menjadi `Question` baru dan `QuestionVersion` versi 1 dengan status `DRAFT`. Soal belum boleh langsung dipublish.
-
-Operasi import dibuat idempotent: kandidat yang sudah memiliki `question_version` tidak akan membuat soal duplikat.
-
-## Migration dan testing terakhir
-
-Migration baru:
-
-```text
-questions.0005_aigenerationrun_aigenerationcandidate
-```
-
-Migration tersebut sudah diterapkan ke database development yang dikonfigurasi project.
-
-Status terakhir:
-
-```text
-manage.py check       OK
-manage.py test        7 tests passed
-makemigrations check  No changes detected
-```
-
-Command untuk verifikasi ulang:
-
-```bash
-myvenv/bin/python manage.py check
-myvenv/bin/python manage.py test --noinput
-myvenv/bin/python manage.py showmigrations
-```
+Template aman tersedia di `.env.example`.
 
 ## API yang tersedia saat ini
+
+### Exams
 
 ```text
 GET  /api/exams/
 GET  /api/exams/<id>/
-GET  /api/exams/<exam_id>/questions/
-POST /api/attempts/exams/<exam_id>/start/
-GET  /api/attempts/<attempt_id>/
+POST /api/exams/revisions/<revision_id>/publish/
+GET  /api/exams/<exam_id>/questions/          (berbasis snapshot aktif, tanpa kunci jawaban)
 ```
 
-API AI generation belum dibuat.
-
-## Keputusan yang sudah disepakati
-
-- Login JWT ditunda sampai endpoint inti stabil.
-- API tanpa login hanya untuk local development.
-- AI hanya menghasilkan kandidat soal berstatus `DRAFT`.
-- Semua soal harus direview manual sebelum menjadi `APPROVED` atau `PUBLISHED`.
-- Soal peserta harus diambil dari snapshot revision, bukan langsung dari soal legacy.
-- Perubahan soal untuk ujian baru harus memakai revision baru.
-- Google AI Studio/Gemini harus diakses dari backend, bukan frontend.
-- API key harus disimpan di environment variable `GEMINI_API_KEY`, tidak boleh disimpan di repository.
-- Provider AI dibuat melalui adapter/service agar database tidak bergantung pada format vendor tertentu.
-- AI tidak langsung membuat soal `PUBLISHED`; seluruh hasil AI masuk sebagai `DRAFT`.
-- Team menggunakan form aplikasi untuk meminta generate soal, bukan menulis prompt penuh secara manual setiap kali.
-- Backend menggunakan system prompt dan prompt template berversi, ditambah input form dinamis.
-- Prompt template harus memiliki versi, misalnya `question-generation-v1` dan `question-generation-v2`.
-- Output AI harus berupa structured JSON yang mengikuti schema internal aplikasi.
-- Field form minimal: subject, topic, jumlah soal, tipe soal, difficulty, bahasa, competency/learning objective, dan optional additional instruction.
-- `additional_instruction` boleh disediakan sebagai tambahan terbatas, tetapi system prompt tidak boleh bebas diubah oleh user biasa.
-- AI hanya berperan sebagai pembuat draft; team manusia tetap wajib memeriksa dan menyetujui soal.
-- Review manual wajib memeriksa materi, kunci jawaban, opsi, difficulty, bahasa, ambiguity, bias, kompetensi, dan referensi.
-- Soal tidak berubah menjadi snapshot ketika `QuestionVersion` dipublish.
-- `QuestionVersion` tetap disimpan di bank soal dengan status `PUBLISHED`.
-- Snapshot dibuat sebagai salinan tambahan ketika `AssessmentRevision` untuk exam dipublish.
-- Snapshot bersifat immutable setelah revision published; perubahan harus menggunakan revision baru.
-- Soal sumber tetap disimpan untuk review, audit, reuse, dan pembuatan revision lain.
-
-## Kondisi terbaru dan pemahaman workflow
-
-### Workflow generate soal yang dituju
+### Attempts (Alur Peserta)
 
 ```text
-Team mengisi form generate soal
-    ↓
-Backend membuat AIGenerationRun
-    ↓
-Backend menggabungkan system prompt + prompt template version + input form
-    ↓
-Google Gemini API dipanggil dari backend
-    ↓
-Response structured JSON disimpan di AIGenerationRun
-    ↓
-Batch dipecah menjadi AIGenerationCandidate
-    ↓
-Candidate divalidasi
-    ↓
-Candidate valid diimport menjadi Question + QuestionVersion DRAFT
-    ↓
-Team melakukan review manual
-    ↓
-QuestionVersion APPROVED / PUBLISHED
-    ↓
-Soal dipilih ke AssessmentRevision DRAFT
-    ↓
-Saat AssessmentRevision dipublish, dibuat AssessmentItemSnapshot dan AssessmentOptionSnapshot
-    ↓
-Attempt peserta memakai snapshot
+POST     /api/attempts/exams/<exam_id>/start/       (409 jika belum ada revision published, set expires_at)
+GET      /api/attempts/<attempt_id>/                (termasuk expires_at & remaining_seconds)
+GET      /api/attempts/<attempt_id>/questions/      (snapshot + saved_response, tanpa kunci jawaban)
+POST/PUT /api/attempts/<attempt_id>/responses/      (validasi item, opsi, status, dan deadline)
+POST     /api/attempts/<attempt_id>/submit/         (atomic submit/expire + objective scoring)
+GET      /api/attempts/<attempt_id>/result/         (hasil & pembahasan setelah SUBMITTED/EXPIRED)
 ```
 
-### Perbedaan publish soal dan publish exam
+### Questions (AI Generation & Review Workflow)
 
 ```text
-QuestionVersion DRAFT
-    → QuestionVersion APPROVED
-    → QuestionVersion PUBLISHED
-```
-
-Perubahan status tersebut hanya terjadi di tabel `QuestionVersion`. Data belum menjadi snapshot.
-
-Snapshot dibuat saat exam/revision dipublish:
-
-```text
-QuestionVersion PUBLISHED
-    → disalin ke AssessmentItemSnapshot
-    → opsi disalin ke AssessmentOptionSnapshot
-```
-
-Snapshot menyimpan salinan teks soal, opsi, kunci jawaban, bobot, dan urutan. Relasi ke source version tetap dipertahankan untuk audit, tetapi delivery dan scoring harus membaca data snapshot.
-
-Jika source question diubah setelah snapshot dibuat, histori attempt lama tidak boleh berubah. Jika ada koreksi untuk ujian berikutnya, buat `AssessmentRevision` baru.
-
-## Pekerjaan berikutnya yang paling tepat
-
-### 1. Integrasi Google AI Studio/Gemini
-
-Tambahkan dependency resmi:
-
-```text
-google-genai
-pydantic
-```
-
-Kemudian buat provider, misalnya:
-
-```text
-questions/services/providers/
-  __init__.py
-  google_ai_studio.py
-```
-
-Provider harus:
-
-1. Membuat `AIGenerationRun` berstatus `PENDING` atau `RUNNING`.
-2. Mengirim prompt ke Gemini.
-3. Meminta structured JSON output.
-4. Menyimpan response mentah ke `response_payload`.
-5. Memecah hasil batch menjadi `AIGenerationCandidate`.
-6. Menjalankan validasi internal.
-7. Mengimpor kandidat valid menjadi `QuestionVersion DRAFT`.
-8. Mengubah run menjadi `COMPLETED` atau `FAILED`.
-
-Integrasi provider belum dibuat sampai catatan ini diperbarui. Model dan service internal sudah siap untuk menerima provider tersebut.
-
-### 2. Buat endpoint AI generation
-
-Target awal:
-
-```http
 POST /api/questions/ai-generation/
+GET  /api/questions/ai-generation/<run_id>/
+GET  /api/questions/versions/                       (filter: workflow_status, is_ai_generated, subject_id, topic_id, difficulty, question_type)
+GET  /api/questions/versions/<version_id>/
+POST /api/questions/versions/<version_id>/submit-review/
+POST /api/questions/versions/<version_id>/reviews/
+POST /api/questions/versions/<version_id>/publish/
+POST /api/questions/versions/<version_id>/retire/
 ```
 
-Contoh input:
+## Migration dan testing terakhir
 
-```json
-{
-  "subject": "Matematika",
-  "topic": "Aljabar",
-  "quantity": 3,
-  "difficulty": "MEDIUM",
-  "question_type": "SINGLE_CHOICE",
-  "language": "id"
-}
-```
+Migration terbaru yang sudah diterapkan ke database development:
 
-Endpoint jangan menerima API key dari client.
+- `questions.0005_aigenerationrun_aigenerationcandidate`
+- `exams.0004_assessmentitemsnapshot_question_type_snapshot_and_more`
+- `attempts.0004_attempt_expires_at_alter_attempt_participant_id_and_more`
 
-### 3. Buat workflow review API
-
-Setelah soal menjadi `DRAFT`, perlu endpoint untuk:
-
-- melihat kandidat dan soal hasil import
-- mengirim soal ke `PENDING_REVIEW`
-- memberikan review
-- mengembalikan ke `REVISION_REQUIRED`
-- menyetujui soal
-- mempublish versi soal
-
-### 4. Buat service publish revision dan snapshot
-
-Saat revision dipublish:
-
-- hanya question version yang approved/published boleh dipakai
-- isi soal disalin ke snapshot
-- snapshot tidak boleh diedit setelah publish
-- revision lama tetap dipertahankan untuk histori
-
-### 5. Lanjutkan API peserta
-
-Urutan berikutnya:
+Status terakhir:
 
 ```text
-Start Attempt
-→ Get Questions dari Snapshot
-→ Save Answer
-→ Submit Attempt
-→ Score
-→ Get Result
+manage.py check                       OK (0 issues)
+manage.py makemigrations --check      No changes detected
+manage.py test --noinput              23 tests passed
 ```
 
-## Hal yang masih perlu diperhatikan
-
-- `questions/views.py` saat ini masih mengambil soal legacy langsung dari `exam.questions`; delivery kandidat harus dipindahkan ke snapshot.
-- `StartAttemptAPIView` masih dapat membuat attempt tanpa revision jika tidak ada revision published; sebaiknya dikembalikan sebagai `409 Conflict`.
-- `AttemptResponse` saat ini hanya mendukung satu `selected_option`; multiple choice memerlukan desain multi-option response.
-- Scoring belum lengkap untuk essay, short answer, numerical, matching, dan manual grading.
-- `AssessmentAnalysisRun` memiliki status `FAILED`, tetapi error handling belum lengkap.
-- API belum memiliki authentication dan authorization.
-- `config/settings.py` masih memiliki konfigurasi development dan credential hardcoded; belum aman untuk production.
-- `Exam` list/detail dan beberapa endpoint belum konsisten memfilter `is_active`.
-- Test saat ini masih baseline; perlu API integration test, concurrency test, dan load test.
-- Worktree `git` masih memiliki banyak perubahan lokal yang belum di-commit. Jangan menghapus atau melakukan reset tanpa pemeriksaan terlebih dahulu.
-
-## Referensi resmi Gemini API
-
-- https://ai.google.dev/gemini-api/docs/get-started?authuser=3&lang=python
-- https://ai.google.dev/gemini-api/docs/structured-output?authuser=14&hl=en
-- https://ai.google.dev/gemini-api/docs/api-key?authuser=00
-- https://ai.google.dev/api/generate-content?hl=en
-
-## Cara melanjutkan pekerjaan
-
-Mulai dari pemeriksaan:
+Command verifikasi:
 
 ```bash
 cd "/home/androidlinux/PROJECT GIRAS/giras-backend"
 myvenv/bin/python manage.py check
-myvenv/bin/python manage.py test --noinput
+myvenv/bin/python manage.py makemigrations --check --dry-run
+myvenv/bin/python manage.py test --noinput --verbosity=2
 ```
 
-Setelah itu lanjutkan integrasi provider Google AI Studio ke `AIGenerationRun` dan `AIGenerationCandidate`. Jangan mulai dari JWT dulu; selesaikan dulu alur generate → validate → review → publish.
+## Keputusan arsitektur yang tetap dijaga
+
+- AI hanya menghasilkan kandidat soal berstatus `DRAFT`; tidak boleh langsung `PUBLISHED`.
+- Semua soal wajib melewati review manual (`DRAFT` → `PENDING_REVIEW` → `APPROVED` → `PUBLISHED`).
+- `GEMINI_API_KEY` hanya dibaca dari environment backend; endpoint menolak `api_key` dari client.
+- Soal peserta selalu diambil dari immutable snapshot revision, bukan dari `Question` legacy.
+- Perubahan soal untuk ujian baru harus dibuat melalui `AssessmentRevision` baru.
+
+## Pekerjaan berikutnya yang direkomendasikan (Tahap 3)
+
+### 1. Authentication (JWT) & Authorization (RBAC)
+- Pasang JWT auth dan pembagian role minimal: `Participant`, `Author`, `Reviewer`, `Admin`.
+- Batasi endpoint AI generation, review workflow, dan publish revision hanya untuk role internal (`Author`/`Reviewer`/`Admin`).
+- Pastikan peserta hanya bisa mengakses `Attempt` miliknya sendiri (dan pertimbangkan migrasi `Attempt.participant_id` ke FK `AUTH_USER_MODEL` jika peserta memakai user table Django).
+- Hapus fallback `reviewer_id` dari body request di `ReviewQuestionVersionAPIView` setelah autentikasi aktif.
+
+### 2. Dokumentasi API & Standar DRF
+- Tambahkan konfigurasi `REST_FRAMEWORK` (pagination default, throttling untuk AI generation, filter backend).
+- Pasang `drf-spectacular` untuk dokumentasi OpenAPI / Swagger guna mempermudah integrasi dengan frontend (`localhost:5173`).
+
+### 3. Penyempurnaan Authoring, Scoring & Skala
+- Tambah endpoint CRUD/edit untuk `QuestionVersion` berstatus `DRAFT` / `REVISION_REQUIRED` (serta pembuatan versi baru v2 dari soal `PUBLISHED`).
+- Kurangi duplikasi metadata antara `Question` dan `QuestionVersion` dengan mempertegas `QuestionVersion` sebagai *Single Source of Truth*.
+- Dukung `MULTIPLE_CHOICE` (multi-option response) serta rubrik / manual grading untuk `SHORT_ANSWER`, `ESSAY`, `NUMERICAL`, dan `MATCHING`.
+- Tambah endpoint untuk membuat `AssessmentRevision` DRAFT dari `AssessmentBlueprint` & `BlueprintRule` serta endpoint untuk memicu & melihat hasil `AssessmentAnalysisRun` (CTT).
+- Pertimbangkan pemrosesan async (Celery / Huey / Django-Q2) untuk batch AI generation berukuran besar agar tidak terkena timeout HTTP.
+
+## Hal yang masih perlu diperhatikan
+
+- Password MySQL lama sempat masuk ke commit awal (`origin/main`); pastikan password database dirotasi untuk environment bersama/production.
+- API saat ini belum memiliki authentication/authorization dan hanya aman untuk local development.
+- Test konkurensi (double submit/start paralel) dan load test belum ditambahkan.
