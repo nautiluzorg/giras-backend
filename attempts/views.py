@@ -2,7 +2,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 
-from exams.models import Exam
+from exams.models import AssessmentRevision, Exam
 
 from .models import Attempt
 from .serializers import AttemptSerializer
@@ -26,8 +26,17 @@ class StartAttemptAPIView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        revision = AssessmentRevision.objects.filter(
+            exam=exam,
+            status__in=[
+                AssessmentRevision.Status.PUBLISHED,
+                AssessmentRevision.Status.LEGACY_IMPORTED,
+            ],
+        ).order_by('-revision_number').first()
+
         attempt = Attempt.objects.create(
             exam=exam,
+            assessment_revision=revision,
         )
 
         serializer = AttemptSerializer(attempt)

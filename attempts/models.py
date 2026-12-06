@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 from exams.models import Exam
 
@@ -13,6 +14,14 @@ class Attempt(models.Model):
         Exam,
         on_delete=models.PROTECT,
         related_name='attempts',
+    )
+
+    assessment_revision = models.ForeignKey(
+        'exams.AssessmentRevision',
+        on_delete=models.PROTECT,
+        related_name='attempts',
+        null=True,
+        blank=True,
     )
 
     participant_id = models.PositiveBigIntegerField(
@@ -38,4 +47,160 @@ class Attempt(models.Model):
     def __str__(self):
         return f'Attempt #{self.id} - {self.exam.title}'
 
-# Create your models here.
+
+class AttemptResponse(models.Model):
+    attempt = models.ForeignKey(
+        Attempt,
+        on_delete=models.PROTECT,
+        related_name='responses',
+    )
+    item = models.ForeignKey(
+        'exams.AssessmentItemSnapshot',
+        on_delete=models.PROTECT,
+        related_name='responses',
+    )
+    selected_option = models.ForeignKey(
+        'exams.AssessmentOptionSnapshot',
+        on_delete=models.SET_NULL,
+        related_name='responses',
+        null=True,
+        blank=True,
+    )
+    answer_text = models.TextField(blank=True)
+    is_correct = models.BooleanField(null=True, blank=True)
+    score = models.DecimalField(max_digits=10, decimal_places=3, default=0)
+    answered_at = models.DateTimeField(auto_now=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['attempt', 'item'],
+                name='uniq_attempt_response_per_item',
+            ),
+        ]
+        ordering = ['attempt_id', 'item_id']
+
+    def __str__(self):
+        return f'Attempt #{self.attempt_id} - Item {self.item_id}'
+
+
+class AttemptScore(models.Model):
+    attempt = models.OneToOneField(
+        Attempt,
+        on_delete=models.PROTECT,
+        related_name='score_summary',
+    )
+    total_score = models.DecimalField(max_digits=10, decimal_places=3, default=0)
+    max_score = models.DecimalField(max_digits=10, decimal_places=3, default=0)
+    percentage = models.DecimalField(max_digits=7, decimal_places=3, default=0)
+    calculation_version = models.CharField(max_length=50, default='CTT-1')
+    calculated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f'Score for Attempt #{self.attempt_id}'
+
+
+class AssessmentAnalysisRun(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = 'DRAFT', 'Draft'
+        RUNNING = 'RUNNING', 'Running'
+        COMPLETED = 'COMPLETED', 'Completed'
+        FAILED = 'FAILED', 'Failed'
+
+    revision = models.ForeignKey(
+        'exams.AssessmentRevision',
+        on_delete=models.PROTECT,
+        related_name='analysis_runs',
+    )
+    attempts = models.ManyToManyField(Attempt, blank=True, related_name='analysis_runs')
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
+    sample_size = models.PositiveIntegerField(default=0)
+    methodology = models.CharField(max_length=100, default='CTT')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='assessment_analysis_runs',
+        null=True,
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    error_message = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.revision} analysis #{self.pk}'
+
+
+class ItemStatistic(models.Model):
+    analysis_run = models.ForeignKey(
+        AssessmentAnalysisRun,
+        on_delete=models.PROTECT,
+        related_name='item_statistics',
+    )
+    item = models.ForeignKey(
+        'exams.AssessmentItemSnapshot',
+        on_delete=models.PROTECT,
+        related_name='statistics',
+    )
+    valid_responses = models.PositiveIntegerField(default=0)
+    correct_responses = models.PositiveIntegerField(default=0)
+    incorrect_responses = models.PositiveIntegerField(default=0)
+    omitted_responses = models.PositiveIntegerField(default=0)
+    facility_index = models.DecimalField(max_digits=8, decimal_places=5, null=True, blank=True)
+    discrimination_index = models.DecimalField(max_digits=8, decimal_places=5, null=True, blank=True)
+    point_biserial = models.DecimalField(max_digits=8, decimal_places=5, null=True, blank=True)
+    item_total_correlation = models.DecimalField(max_digits=8, decimal_places=5, null=True, blank=True)
+    calculated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['analysis_run', 'item'],
+                name='uniq_item_statistic_per_analysis',
+            ),
+        ]
+
+
+class DistractorStatistic(models.Model):
+    analysis_run = models.ForeignKey(
+        AssessmentAnalysisRun,
+        on_delete=models.PROTECT,
+        related_name='distractor_statistics',
+    )
+    option = models.ForeignKey(
+        'exams.AssessmentOptionSnapshot',
+        on_delete=models.PROTECT,
+        related_name='statistics',
+    )
+    selection_count = models.PositiveIntegerField(default=0)
+    selection_rate = models.DecimalField(max_digits=8, decimal_places=5, null=True, blank=True)
+    is_effective = models.BooleanField(null=True, blank=True)
+    calculated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['analysis_run', 'option'],
+                name='uniq_distractor_statistic_per_analysis',
+            ),
+        ]
+
+
+class ReliabilityStatistic(models.Model):
+    analysis_run = models.OneToOneField(
+        AssessmentAnalysisRun,
+        on_delete=models.PROTECT,
+        related_name='reliability',
+    )
+    method = models.CharField(max_length=50)
+    coefficient = models.DecimalField(max_digits=8, decimal_places=5, null=True, blank=True)
+    item_count = models.PositiveIntegerField(default=0)
+    response_count = models.PositiveIntegerField(default=0)
+    calculated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f'{self.method} reliability for analysis #{self.analysis_run_id}'

@@ -11,6 +11,7 @@ class AttemptSerializer(serializers.ModelSerializer):
         fields = [
             'id',
             'exam',
+            'assessment_revision',
             'participant_id',
             'status',
             'started_at',
@@ -19,6 +20,7 @@ class AttemptSerializer(serializers.ModelSerializer):
 
         read_only_fields = [
             'id',
+            'assessment_revision',
             'status',
             'started_at',
             'finished_at',

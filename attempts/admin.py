@@ -1,3 +1,68 @@
 from django.contrib import admin
 
-# Register your models here.
+from .models import (
+    AssessmentAnalysisRun,
+    Attempt,
+    AttemptResponse,
+    AttemptScore,
+    DistractorStatistic,
+    ItemStatistic,
+    ReliabilityStatistic,
+)
+
+
+@admin.register(Attempt)
+class AttemptAdmin(admin.ModelAdmin):
+    list_display = ('id', 'exam', 'assessment_revision', 'participant_id', 'status', 'started_at', 'finished_at')
+    list_filter = ('status', 'exam')
+    search_fields = ('id', 'participant_id')
+    autocomplete_fields = ('exam', 'assessment_revision')
+    readonly_fields = ('started_at', 'finished_at')
+
+
+@admin.register(AttemptResponse)
+class AttemptResponseAdmin(admin.ModelAdmin):
+    list_display = ('attempt', 'item', 'selected_option', 'is_correct', 'score', 'answered_at')
+    list_filter = ('is_correct',)
+    autocomplete_fields = ('attempt', 'item', 'selected_option')
+    readonly_fields = ('answered_at', 'submitted_at')
+
+
+@admin.register(AttemptScore)
+class AttemptScoreAdmin(admin.ModelAdmin):
+    list_display = ('attempt', 'total_score', 'max_score', 'percentage', 'calculation_version', 'calculated_at')
+    search_fields = ('attempt__id',)
+    autocomplete_fields = ('attempt',)
+    readonly_fields = ('calculated_at',)
+
+
+@admin.register(AssessmentAnalysisRun)
+class AssessmentAnalysisRunAdmin(admin.ModelAdmin):
+    list_display = ('revision', 'status', 'sample_size', 'methodology', 'created_by', 'created_at', 'completed_at')
+    list_filter = ('status', 'methodology')
+    search_fields = ('revision__exam__title',)
+    autocomplete_fields = ('revision', 'created_by')
+    filter_horizontal = ('attempts',)
+    readonly_fields = ('created_at', 'completed_at')
+
+
+@admin.register(ItemStatistic)
+class ItemStatisticAdmin(admin.ModelAdmin):
+    list_display = ('analysis_run', 'item', 'valid_responses', 'correct_responses', 'facility_index', 'point_biserial')
+    autocomplete_fields = ('analysis_run', 'item')
+    readonly_fields = ('calculated_at',)
+
+
+@admin.register(DistractorStatistic)
+class DistractorStatisticAdmin(admin.ModelAdmin):
+    list_display = ('analysis_run', 'option', 'selection_count', 'selection_rate', 'is_effective')
+    autocomplete_fields = ('analysis_run', 'option')
+    readonly_fields = ('calculated_at',)
+
+
+@admin.register(ReliabilityStatistic)
+class ReliabilityStatisticAdmin(admin.ModelAdmin):
+    list_display = ('analysis_run', 'method', 'coefficient', 'item_count', 'response_count', 'calculated_at')
+    list_filter = ('method',)
+    autocomplete_fields = ('analysis_run',)
+    readonly_fields = ('calculated_at',)
