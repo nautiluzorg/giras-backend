@@ -5,6 +5,13 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
+from config.permissions import (
+    ROLE_ADMIN,
+    ROLE_AUTHOR,
+    ROLE_PARTICIPANT,
+    ROLE_REVIEWER,
+    assign_role,
+)
 from exams.models import AssessmentRevision, Exam
 from exams.services import publish_assessment_revision
 
@@ -217,7 +224,18 @@ class AIGenerationWorkflowTests(TestCase):
 class ExamSnapshotQuestionDeliveryTests(TestCase):
     def setUp(self):
         self.client = APIClient()
+        self.author = User.objects.create_user(username='author_snap', password='password123')
+        assign_role(self.author, ROLE_AUTHOR)
+        self.participant = User.objects.create_user(username='part_snap', password='password123')
+        assign_role(self.participant, ROLE_PARTICIPANT)
+        self.client.force_authenticate(user=self.author)
         self.exam = Exam.objects.create(title='Snapshot Delivery Exam', duration=30)
+
+    def test_participant_cannot_peek_exam_questions_directly(self):
+        participant_client = APIClient()
+        participant_client.force_authenticate(user=self.participant)
+        res = participant_client.get(f'/api/exams/{self.exam.id}/questions/')
+        self.assertEqual(res.status_code, 403)
 
     def test_exam_questions_returns_409_without_published_revision(self):
         response = self.client.get(f'/api/exams/{self.exam.id}/questions/')
@@ -289,10 +307,27 @@ class _FakeGeminiClient:
 class AIGenerationProviderAndReviewWorkflowTests(TestCase):
     def setUp(self):
         self.client = APIClient()
+        self.author = User.objects.create_user(
+            username='author1',
+            password='password123',
+        )
+        assign_role(self.author, ROLE_AUTHOR)
         self.reviewer = User.objects.create_user(
             username='reviewer1',
             password='password123',
         )
+        assign_role(self.reviewer, ROLE_REVIEWER)
+        self.admin = User.objects.create_user(
+            username='admin1',
+            password='password123',
+        )
+        assign_role(self.admin, ROLE_ADMIN)
+        self.participant = User.objects.create_user(
+            username='participant1',
+            password='password123',
+        )
+        assign_role(self.participant, ROLE_PARTICIPANT)
+        self.client.force_authenticate(user=self.author)
         self.subject = Subject.objects.create(code='MAT-AI', name='Matematika')
         self.topic = Topic.objects.create(
             subject=self.subject,
@@ -523,11 +558,28 @@ class AIGenerationProviderAndReviewWorkflowTests(TestCase):
         self.assertEqual(list_res.status_code, 200)
         self.assertIn(version_id, [row['id'] for row in list_res.data])
 
+        # Participant cannot invoke AI generation (403)
+        part_client = APIClient()
+        part_client.force_authenticate(user=self.participant)
+        self.assertEqual(
+            part_client.post(
+                '/api/questions/ai-generation/',
+                data={'subject': 'Matematika', 'topic': 'Aritmatika'},
+                format='json',
+            ).status_code,
+            403,
+        )
+
         # Cannot publish DRAFT directly without review approval
-        direct_pub = self.client.post(f'/api/questions/versions/{version_id}/publish/', format='json')
+        reviewer_client = APIClient()
+        reviewer_client.force_authenticate(user=self.reviewer)
+        direct_pub = reviewer_client.post(
+            f'/api/questions/versions/{version_id}/publish/',
+            format='json',
+        )
         self.assertEqual(direct_pub.status_code, 409)
 
-        # Submit for review -> REVISION_REQUIRED -> Submit again -> APPROVED -> PUBLISHED
+        # Author submits for review; Author CANNOT review/approve own question (403)
         sub1 = self.client.post(
             f'/api/questions/versions/{version_id}/submit-review/',
             data={'comment': 'Mohon dicek'},
@@ -535,11 +587,18 @@ class AIGenerationProviderAndReviewWorkflowTests(TestCase):
         )
         self.assertEqual(sub1.status_code, 200)
         self.assertEqual(sub1.data['workflow_status'], QuestionVersion.WorkflowStatus.PENDING_REVIEW)
+        self.assertEqual(
+            self.client.post(
+                f'/api/questions/versions/{version_id}/reviews/',
+                data={'decision': QuestionReview.Decision.APPROVED},
+                format='json',
+            ).status_code,
+            403,
+        )
 
-        rev_req = self.client.post(
+        rev_req = reviewer_client.post(
             f'/api/questions/versions/{version_id}/reviews/',
             data={
-                'reviewer_id': self.reviewer.id,
                 'decision': QuestionReview.Decision.REVISION_REQUIRED,
                 'comments': 'Cek ulang distraktor',
                 'content_accuracy_score': 4,
@@ -547,6 +606,7 @@ class AIGenerationProviderAndReviewWorkflowTests(TestCase):
             format='json',
         )
         self.assertEqual(rev_req.status_code, 201)
+        self.assertEqual(rev_req.data['review']['reviewer'], self.reviewer.id)
         self.assertEqual(
             rev_req.data['version']['workflow_status'],
             QuestionVersion.WorkflowStatus.REVISION_REQUIRED,
@@ -555,10 +615,9 @@ class AIGenerationProviderAndReviewWorkflowTests(TestCase):
         sub2 = self.client.post(f'/api/questions/versions/{version_id}/submit-review/', format='json')
         self.assertEqual(sub2.status_code, 200)
 
-        approve_res = self.client.post(
+        approve_res = reviewer_client.post(
             f'/api/questions/versions/{version_id}/reviews/',
             data={
-                'reviewer_id': self.reviewer.id,
                 'decision': QuestionReview.Decision.APPROVED,
                 'comments': 'Sudah valid',
                 'content_accuracy_score': 5,
@@ -573,41 +632,49 @@ class AIGenerationProviderAndReviewWorkflowTests(TestCase):
             QuestionVersion.WorkflowStatus.APPROVED,
         )
 
-        pub_q = self.client.post(f'/api/questions/versions/{version_id}/publish/', format='json')
+        pub_q = reviewer_client.post(
+            f'/api/questions/versions/{version_id}/publish/',
+            format='json',
+        )
         self.assertEqual(pub_q.status_code, 200)
         self.assertEqual(pub_q.data['workflow_status'], QuestionVersion.WorkflowStatus.PUBLISHED)
         self.assertGreaterEqual(len(pub_q.data['status_history']), 5)
 
-        # Now publish into an Exam revision snapshot and complete a participant attempt!
+        # Admin publishes into Exam revision snapshot; Participant takes and submits exam
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=self.admin)
         exam = Exam.objects.create(title='Ujian AI End-to-End', duration=30)
         revision = AssessmentRevision.objects.create(exam=exam, revision_number=1)
-        pub_rev = self.client.post(
+        pub_rev = admin_client.post(
             f'/api/exams/revisions/{revision.id}/publish/',
             data={'items': [{'question_version_id': version_id, 'weight': '10.000'}]},
             format='json',
         )
         self.assertEqual(pub_rev.status_code, 200)
 
-        start = self.client.post(f'/api/attempts/exams/{exam.id}/start/', format='json')
+        start = part_client.post(f'/api/attempts/exams/{exam.id}/start/', format='json')
         self.assertEqual(start.status_code, 201)
         attempt_id = start.data['id']
 
-        qs = self.client.get(f'/api/attempts/{attempt_id}/questions/')
+        qs = part_client.get(f'/api/attempts/{attempt_id}/questions/')
         self.assertEqual(qs.status_code, 200)
         item_id = qs.data[0]['id']
         correct_opt_id = next(opt['id'] for opt in qs.data[0]['options'] if opt['option_text'] == '15')
 
-        self.client.post(
+        part_client.post(
             f'/api/attempts/{attempt_id}/responses/',
             data={'item_id': item_id, 'selected_option_id': correct_opt_id},
             format='json',
         )
-        submit = self.client.post(f'/api/attempts/{attempt_id}/submit/', format='json')
+        submit = part_client.post(f'/api/attempts/{attempt_id}/submit/', format='json')
         self.assertEqual(submit.status_code, 200)
         self.assertEqual(submit.data['score']['total_score'], '10.000')
         self.assertEqual(submit.data['score']['percentage'], '100.000')
 
         # Retire question version (does not break already-published exam snapshot!)
-        retire = self.client.post(f'/api/questions/versions/{version_id}/retire/', format='json')
+        retire = reviewer_client.post(
+            f'/api/questions/versions/{version_id}/retire/',
+            format='json',
+        )
         self.assertEqual(retire.status_code, 200)
         self.assertEqual(retire.data['workflow_status'], QuestionVersion.WorkflowStatus.RETIRED)

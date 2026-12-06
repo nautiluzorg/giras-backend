@@ -247,7 +247,6 @@ class WorkflowCommentInputSerializer(serializers.Serializer):
 class QuestionReviewInputSerializer(serializers.Serializer):
     decision = serializers.ChoiceField(choices=QuestionReview.Decision.choices)
     comments = serializers.CharField(required=False, allow_blank=True, default='')
-    reviewer_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     content_accuracy_score = serializers.IntegerField(
         min_value=1, max_value=5, required=False, allow_null=True,
     )

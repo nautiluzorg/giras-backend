@@ -1,10 +1,21 @@
 from decimal import Decimal
 
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
+from django.core.management import call_command
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from config.permissions import (
+    ROLE_ADMIN,
+    ROLE_AUTHOR,
+    ROLE_PARTICIPANT,
+    ROLE_REVIEWER,
+    assign_role,
+)
 from questions.models import Question, QuestionVersion, QuestionVersionOption
+
+User = get_user_model()
 
 from .models import (
     AssessmentItemSnapshot,
@@ -59,6 +70,15 @@ def _create_question_version(
 class AssessmentPublishAndImmutabilityTests(TestCase):
     def setUp(self):
         self.client = APIClient()
+        self.admin_user = User.objects.create_user(username='admin_exam', password='password123')
+        assign_role(self.admin_user, ROLE_ADMIN)
+        self.participant_user = User.objects.create_user(
+            username='participant_exam',
+            password='password123',
+        )
+        assign_role(self.participant_user, ROLE_PARTICIPANT)
+        self.client.force_authenticate(user=self.admin_user)
+
         self.exam = Exam.objects.create(title='Matematika Dasar', duration=45)
         self.inactive_exam = Exam.objects.create(
             title='Arsip Ujian',
@@ -179,3 +199,59 @@ class AssessmentPublishAndImmutabilityTests(TestCase):
         self.assertEqual(second_response.status_code, 409)
         with self.assertRaises(AssessmentRevisionStateError):
             publish_assessment_revision(revision)
+
+    def test_jwt_auth_me_setup_roles_and_rbac_enforcement(self):
+        call_command('setup_roles')
+
+        anon = APIClient()
+        self.assertEqual(anon.get('/api/exams/').status_code, 401)
+
+        # Obtain JWT token for participant
+        token_res = anon.post(
+            '/api/auth/token/',
+            data={'username': 'participant_exam', 'password': 'password123'},
+            format='json',
+        )
+        self.assertEqual(token_res.status_code, 200)
+        access_token = token_res.data['access']
+        refresh_token = token_res.data['refresh']
+
+        # Refresh JWT token
+        refresh_res = anon.post(
+            '/api/auth/token/refresh/',
+            data={'refresh': refresh_token},
+            format='json',
+        )
+        self.assertEqual(refresh_res.status_code, 200)
+        self.assertIn('access', refresh_res.data)
+
+        # Authenticated /api/auth/me/
+        jwt_client = APIClient()
+        jwt_client.credentials(HTTP_AUTHORIZATION=f'Bearer {access_token}')
+        me_res = jwt_client.get('/api/auth/me/')
+        self.assertEqual(me_res.status_code, 200)
+        self.assertEqual(me_res.data['username'], 'participant_exam')
+        self.assertEqual(me_res.data['roles'], [ROLE_PARTICIPANT])
+
+        # Participant can list active exams, but CANNOT publish revision
+        self.assertEqual(jwt_client.get('/api/exams/').status_code, 200)
+        revision = AssessmentRevision.objects.create(exam=self.exam, revision_number=1)
+        forbidden_pub = jwt_client.post(
+            f'/api/exams/revisions/{revision.id}/publish/',
+            data={},
+            format='json',
+        )
+        self.assertEqual(forbidden_pub.status_code, 403)
+
+        # Author and Reviewer also cannot publish exam revision (Admin only)
+        reviewer = User.objects.create_user(username='rev_only', password='password123')
+        assign_role(reviewer, ROLE_REVIEWER)
+        author = User.objects.create_user(username='auth_only', password='password123')
+        assign_role(author, ROLE_AUTHOR)
+        for non_admin in (reviewer, author):
+            client = APIClient()
+            client.force_authenticate(user=non_admin)
+            self.assertEqual(
+                client.post(f'/api/exams/revisions/{revision.id}/publish/', data={}, format='json').status_code,
+                403,
+            )

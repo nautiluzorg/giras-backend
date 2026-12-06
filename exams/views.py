@@ -1,8 +1,11 @@
 from django.shortcuts import get_object_or_404
 
 from rest_framework import status
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from config.permissions import IsAdminRole
 
 from .models import AssessmentRevision, Exam
 from .serializers import (
@@ -18,6 +21,7 @@ from .services import (
 
 
 class ExamListAPIView(APIView):
+    permission_classes = [IsAuthenticated]
 
     def get(self, request):
         exams = Exam.objects.filter(is_active=True).order_by('id')
@@ -27,6 +31,7 @@ class ExamListAPIView(APIView):
 
 
 class ExamDetailAPIView(APIView):
+    permission_classes = [IsAuthenticated]
 
     def get(self, request, pk):
         exam = get_object_or_404(Exam, pk=pk, is_active=True)
@@ -36,6 +41,7 @@ class ExamDetailAPIView(APIView):
 
 
 class PublishAssessmentRevisionAPIView(APIView):
+    permission_classes = [IsAdminRole]
 
     def post(self, request, revision_id):
         revision = get_object_or_404(AssessmentRevision, pk=revision_id)

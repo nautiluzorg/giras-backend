@@ -1,9 +1,14 @@
-from django.contrib.auth import get_user_model
 from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from config.permissions import (
+    IsAuthorOrAdmin,
+    IsInternalStaff,
+    IsReviewerOrAdmin,
+)
+from config.throttles import AIGenerationRateThrottle
 from exams.models import Exam
 from exams.services import get_active_revision
 
@@ -34,16 +39,8 @@ from .services.review import (
 )
 
 
-User = get_user_model()
-
-
-def _resolve_actor(request):
-    if getattr(request, 'user', None) and request.user.is_authenticated:
-        return request.user
-    return None
-
-
 class ExamQuestionListAPIView(APIView):
+    permission_classes = [IsInternalStaff]
 
     def get(self, request, exam_id):
         exam = get_object_or_404(
@@ -65,6 +62,8 @@ class ExamQuestionListAPIView(APIView):
 
 
 class AIGenerationRunCreateAPIView(APIView):
+    permission_classes = [IsAuthorOrAdmin]
+    throttle_classes = [AIGenerationRateThrottle]
 
     def post(self, request):
         if isinstance(request.data, dict) and 'api_key' in request.data:
@@ -83,7 +82,7 @@ class AIGenerationRunCreateAPIView(APIView):
         try:
             run = run_google_ai_generation(
                 validated,
-                created_by=_resolve_actor(request),
+                created_by=request.user,
                 prompt_template_version=prompt_template_version,
                 auto_import=auto_import,
             )
@@ -106,6 +105,7 @@ class AIGenerationRunCreateAPIView(APIView):
 
 
 class AIGenerationRunDetailAPIView(APIView):
+    permission_classes = [IsInternalStaff]
 
     def get(self, request, run_id):
         run = get_object_or_404(
@@ -116,6 +116,7 @@ class AIGenerationRunDetailAPIView(APIView):
 
 
 class QuestionVersionListAPIView(APIView):
+    permission_classes = [IsInternalStaff]
 
     def get(self, request):
         queryset = QuestionVersion.objects.prefetch_related('options').order_by('-created_at', '-id')
@@ -153,6 +154,7 @@ class QuestionVersionListAPIView(APIView):
 
 
 class QuestionVersionDetailAPIView(APIView):
+    permission_classes = [IsInternalStaff]
 
     def get(self, request, version_id):
         version = get_object_or_404(
@@ -166,6 +168,7 @@ class QuestionVersionDetailAPIView(APIView):
 
 
 class SubmitQuestionVersionForReviewAPIView(APIView):
+    permission_classes = [IsAuthorOrAdmin]
 
     def post(self, request, version_id):
         version = get_object_or_404(QuestionVersion, pk=version_id)
@@ -175,7 +178,7 @@ class SubmitQuestionVersionForReviewAPIView(APIView):
         try:
             updated = submit_version_for_review(
                 version,
-                actor=_resolve_actor(request),
+                actor=request.user,
                 comment=input_serializer.validated_data.get('comment', ''),
             )
         except QuestionWorkflowStateError as exc:
@@ -188,39 +191,19 @@ class SubmitQuestionVersionForReviewAPIView(APIView):
 
 
 class ReviewQuestionVersionAPIView(APIView):
+    permission_classes = [IsReviewerOrAdmin]
 
     def post(self, request, version_id):
         version = get_object_or_404(QuestionVersion, pk=version_id)
         input_serializer = QuestionReviewInputSerializer(data=request.data)
         input_serializer.is_valid(raise_exception=True)
         validated = input_serializer.validated_data
-
-        reviewer = _resolve_actor(request)
-        if reviewer is None:
-            reviewer_id = validated.get('reviewer_id')
-            if reviewer_id is None:
-                return Response(
-                    {
-                        'detail': (
-                            'Reviewer wajib diisi (login atau kirim reviewer_id '
-                            'untuk local development).'
-                        ),
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            reviewer = User.objects.filter(pk=reviewer_id).first()
-            if reviewer is None:
-                return Response(
-                    {'detail': 'Reviewer tidak ditemukan.'},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
         scores = {field: validated.get(field) for field in SCORE_FIELDS}
 
         try:
             review, updated = review_question_version(
                 version,
-                reviewer=reviewer,
+                reviewer=request.user,
                 decision=validated['decision'],
                 comments=validated.get('comments', ''),
                 scores=scores,
@@ -244,6 +227,7 @@ class ReviewQuestionVersionAPIView(APIView):
 
 
 class PublishQuestionVersionAPIView(APIView):
+    permission_classes = [IsReviewerOrAdmin]
 
     def post(self, request, version_id):
         version = get_object_or_404(QuestionVersion, pk=version_id)
@@ -253,7 +237,7 @@ class PublishQuestionVersionAPIView(APIView):
         try:
             updated = publish_question_version(
                 version,
-                actor=_resolve_actor(request),
+                actor=request.user,
                 comment=input_serializer.validated_data.get('comment', ''),
             )
         except QuestionWorkflowStateError as exc:
@@ -266,6 +250,7 @@ class PublishQuestionVersionAPIView(APIView):
 
 
 class RetireQuestionVersionAPIView(APIView):
+    permission_classes = [IsReviewerOrAdmin]
 
     def post(self, request, version_id):
         version = get_object_or_404(QuestionVersion, pk=version_id)
@@ -275,7 +260,7 @@ class RetireQuestionVersionAPIView(APIView):
         try:
             updated = retire_question_version(
                 version,
-                actor=_resolve_actor(request),
+                actor=request.user,
                 comment=input_serializer.validated_data.get('comment', ''),
             )
         except QuestionWorkflowStateError as exc:

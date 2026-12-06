@@ -1,13 +1,17 @@
 from datetime import timedelta
 from decimal import Decimal
 
+from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from config.permissions import ROLE_ADMIN, ROLE_PARTICIPANT, assign_role
 from exams.models import AssessmentRevision, Exam
 from exams.services import publish_assessment_revision
 from questions.models import Question, QuestionVersion, QuestionVersionOption
+
+User = get_user_model()
 
 from .models import (
     AssessmentAnalysisRun,
@@ -43,6 +47,23 @@ def _make_published_version(text, options, explanation='Pembahasan'):
 class AttemptLifecycleAndScoringTests(TestCase):
     def setUp(self):
         self.client = APIClient()
+        self.participant = User.objects.create_user(
+            username='peserta_a',
+            password='password123',
+        )
+        assign_role(self.participant, ROLE_PARTICIPANT)
+        self.other_participant = User.objects.create_user(
+            username='peserta_b',
+            password='password123',
+        )
+        assign_role(self.other_participant, ROLE_PARTICIPANT)
+        self.admin = User.objects.create_user(
+            username='admin_att',
+            password='password123',
+        )
+        assign_role(self.admin, ROLE_ADMIN)
+        self.client.force_authenticate(user=self.participant)
+
         self.exam = Exam.objects.create(
             title='Revision test exam',
             duration=60,
@@ -88,20 +109,47 @@ class AttemptLifecycleAndScoringTests(TestCase):
     def test_start_attempt_assigns_published_revision_and_expires_at(self):
         response = self.client.post(
             f'/api/attempts/exams/{self.exam.id}/start/',
-            data={'participant_id': 101},
+            data={'participant_id': 999999},  # non-admin cannot spoof participant_id
             format='json',
         )
 
         self.assertEqual(response.status_code, 201)
         attempt = Attempt.objects.get(id=response.data['id'])
         self.assertEqual(attempt.assessment_revision_id, self.revision.id)
-        self.assertEqual(attempt.participant_id, 101)
+        self.assertEqual(attempt.participant_id, self.participant.id)
         self.assertEqual(response.data['assessment_revision'], self.revision.id)
         self.assertIsNotNone(attempt.expires_at)
         self.assertEqual(
             attempt.expires_at - attempt.started_at,
             timedelta(minutes=self.exam.duration),
         )
+
+    def test_participant_cannot_access_another_participants_attempt(self):
+        start_res = self.client.post(
+            f'/api/attempts/exams/{self.exam.id}/start/',
+            format='json',
+        )
+        attempt_id = start_res.data['id']
+
+        other_client = APIClient()
+        other_client.force_authenticate(user=self.other_participant)
+        self.assertEqual(other_client.get(f'/api/attempts/{attempt_id}/').status_code, 403)
+        self.assertEqual(other_client.get(f'/api/attempts/{attempt_id}/questions/').status_code, 403)
+        self.assertEqual(
+            other_client.post(
+                f'/api/attempts/{attempt_id}/responses/',
+                data={'item_id': 1},
+                format='json',
+            ).status_code,
+            403,
+        )
+        self.assertEqual(other_client.post(f'/api/attempts/{attempt_id}/submit/').status_code, 403)
+        self.assertEqual(other_client.get(f'/api/attempts/{attempt_id}/result/').status_code, 403)
+
+        # Admin can still inspect any attempt
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=self.admin)
+        self.assertEqual(admin_client.get(f'/api/attempts/{attempt_id}/').status_code, 200)
 
     def test_score_uses_immutable_option_snapshot_even_if_source_changes(self):
         item1 = self.revision.items.get(question_order=1)
