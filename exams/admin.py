@@ -1,3 +1,90 @@
 from django.contrib import admin
 
-# Register your models here.
+from .models import (
+    AssessmentItemSnapshot,
+    AssessmentOptionSnapshot,
+    AssessmentBlueprint,
+    AssessmentRevision,
+    BlueprintRule,
+    Exam,
+)
+
+
+@admin.register(Exam)
+class ExamAdmin(admin.ModelAdmin):
+    list_display = ('title', 'duration', 'is_active')
+    list_filter = ('is_active',)
+    search_fields = ('title',)
+
+
+class AssessmentOptionSnapshotInline(admin.TabularInline):
+    model = AssessmentOptionSnapshot
+    extra = 0
+    readonly_fields = (
+        'source_option',
+        'option_text_snapshot',
+        'option_order',
+        'is_correct_snapshot',
+    )
+
+
+@admin.register(AssessmentItemSnapshot)
+class AssessmentItemSnapshotAdmin(admin.ModelAdmin):
+    list_display = ('revision', 'question_order', 'question_version', 'weight', 'frozen_at')
+    list_filter = ('revision__exam',)
+    search_fields = ('question_text_snapshot',)
+    autocomplete_fields = ('revision', 'question_version')
+    readonly_fields = (
+        'question_text_snapshot',
+        'explanation_snapshot',
+        'frozen_at',
+    )
+    inlines = (AssessmentOptionSnapshotInline,)
+
+
+@admin.register(AssessmentOptionSnapshot)
+class AssessmentOptionSnapshotAdmin(admin.ModelAdmin):
+    list_display = ('item', 'option_order', 'source_option', 'is_correct_snapshot')
+    list_filter = ('is_correct_snapshot',)
+    search_fields = ('option_text_snapshot',)
+    autocomplete_fields = ('item', 'source_option')
+    readonly_fields = (
+        'item',
+        'source_option',
+        'option_text_snapshot',
+        'option_order',
+        'is_correct_snapshot',
+    )
+
+
+@admin.register(AssessmentRevision)
+class AssessmentRevisionAdmin(admin.ModelAdmin):
+    list_display = ('exam', 'revision_number', 'status', 'created_by', 'created_at', 'published_at')
+    list_filter = ('status', 'exam')
+    search_fields = ('exam__title',)
+    autocomplete_fields = ('exam', 'blueprint', 'created_by')
+    readonly_fields = ('created_at',)
+
+
+@admin.register(AssessmentBlueprint)
+class AssessmentBlueprintAdmin(admin.ModelAdmin):
+    list_display = ('code', 'name', 'category', 'created_by', 'is_active', 'created_at')
+    list_filter = ('is_active', 'category')
+    search_fields = ('code', 'name')
+    autocomplete_fields = ('category', 'created_by')
+
+
+@admin.register(BlueprintRule)
+class BlueprintRuleAdmin(admin.ModelAdmin):
+    list_display = (
+        'blueprint',
+        'subject',
+        'topic',
+        'cognitive_level',
+        'difficulty_code',
+        'quantity',
+        'weight',
+    )
+    list_filter = ('blueprint', 'difficulty_code', 'selection_strategy')
+    search_fields = ('blueprint__name', 'subject__name', 'topic__name')
+    autocomplete_fields = ('blueprint', 'subject', 'topic', 'competency', 'cognitive_level')
