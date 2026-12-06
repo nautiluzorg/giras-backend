@@ -9,6 +9,7 @@ from config.permissions import (
     IsInternalStaff,
     IsReviewerOrAdmin,
 )
+from config.tasks import dispatch_background_task, is_async_mode_enabled
 from config.throttles import AIGenerationRateThrottle
 from exams.models import Exam
 from exams.services import get_active_revision
@@ -36,12 +37,13 @@ from .services.authoring import (
 from .services.providers import (
     AIProviderConfigurationError,
     AIProviderError,
-    run_google_ai_generation,
+    create_google_ai_generation_run,
+    execute_google_ai_generation_run,
 )
 from .services.review import (
+    SCORE_FIELDS,
     QuestionReviewError,
     QuestionWorkflowStateError,
-    SCORE_FIELDS,
     publish_question_version,
     retire_question_version,
     review_question_version,
@@ -78,7 +80,7 @@ class AIGenerationRunCreateAPIView(APIView):
 
     @extend_schema(
         request=AIGenerationRequestSerializer,
-        responses={201: AIGenerationRunSerializer},
+        responses={201: AIGenerationRunSerializer, 202: AIGenerationRunSerializer},
     )
     def post(self, request):
         if isinstance(request.data, dict) and 'api_key' in request.data:
@@ -93,12 +95,39 @@ class AIGenerationRunCreateAPIView(APIView):
 
         prompt_template_version = validated.pop('prompt_template_version')
         auto_import = validated.pop('auto_import')
+        async_override = validated.pop('async_mode', None)
 
         try:
-            run = run_google_ai_generation(
+            run, system_prompt = create_google_ai_generation_run(
                 validated,
                 created_by=request.user,
                 prompt_template_version=prompt_template_version,
+                require_api_key=True,
+            )
+        except AIProviderConfigurationError as exc:
+            return Response(
+                {'detail': str(exc)},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        if is_async_mode_enabled(async_override):
+            dispatch_background_task(
+                execute_google_ai_generation_run,
+                run.pk,
+                system_prompt=system_prompt,
+                auto_import=auto_import,
+                async_override=True,
+            )
+            run = AIGenerationRun.objects.prefetch_related('candidates').get(pk=run.pk)
+            return Response(
+                AIGenerationRunSerializer(run).data,
+                status=status.HTTP_202_ACCEPTED,
+            )
+
+        try:
+            execute_google_ai_generation_run(
+                run.pk,
+                system_prompt=system_prompt,
                 auto_import=auto_import,
             )
         except AIProviderConfigurationError as exc:

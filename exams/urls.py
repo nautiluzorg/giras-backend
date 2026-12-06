@@ -7,7 +7,6 @@ from .views import (
     PublishAssessmentRevisionAPIView,
 )
 
-
 urlpatterns = [
     path('', ExamListAPIView.as_view(), name='exam-list'),
     path('<int:pk>/', ExamDetailAPIView.as_view(), name='exam-detail'),

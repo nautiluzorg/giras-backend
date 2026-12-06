@@ -1,8 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.db import close_old_connections
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -11,14 +14,14 @@ from exams.models import AssessmentRevision, Exam
 from exams.services import publish_assessment_revision
 from questions.models import Question, QuestionVersion, QuestionVersionOption
 
-User = get_user_model()
-
 from .models import (
     AssessmentAnalysisRun,
     Attempt,
     AttemptResponse,
 )
-from .services import calculate_ctt_analysis, score_attempt
+from .services import AttemptStateError, calculate_ctt_analysis, score_attempt, submit_attempt
+
+User = get_user_model()
 
 
 def _make_published_version(text, options, explanation='Pembahasan'):
@@ -439,7 +442,7 @@ class AttemptLifecycleAndScoringTests(TestCase):
         )
 
         mixed_exam = Exam.objects.create(title='Mixed Exam', duration=60)
-        mixed_rev = publish_assessment_revision(
+        publish_assessment_revision(
             AssessmentRevision.objects.create(exam=mixed_exam, revision_number=1),
             item_specs=[
                 {
@@ -517,3 +520,61 @@ class AttemptLifecycleAndScoringTests(TestCase):
         self.assertEqual(grade_res.data['score']['total_score'], '7.000')
         self.assertEqual(grade_res.data['score']['percentage'], '70.000')
         self.assertEqual(grade_res.data['response']['graded_by'], reviewer.id)
+
+    def test_health_check_and_async_ctt_dispatch(self):
+        anon = APIClient()
+        health = anon.get('/api/health/')
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(health.data, {'status': 'ok', 'database': 'ok'})
+
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=self.admin)
+        with patch('attempts.views.dispatch_background_task') as mock_dispatch:
+            async_res = admin_client.post(
+                f'/api/attempts/revisions/{self.revision.id}/analysis-runs/',
+                data={'async_mode': True},
+                format='json',
+            )
+        self.assertEqual(async_res.status_code, 202)
+        self.assertEqual(async_res.data['status'], AssessmentAnalysisRun.Status.DRAFT)
+        self.assertEqual(mock_dispatch.call_count, 1)
+
+
+class AttemptConcurrencyTests(TransactionTestCase):
+    def test_parallel_double_submit_allows_only_one_success(self):
+        exam = Exam.objects.create(title='Concurrency Exam', duration=30)
+        v1 = _make_published_version('1 + 1 = ?', [('2', True), ('3', False)])
+        revision = publish_assessment_revision(
+            AssessmentRevision.objects.create(exam=exam, revision_number=1),
+            item_specs=[v1],
+        )
+        attempt = Attempt.objects.create(
+            exam=exam,
+            assessment_revision=revision,
+            status=Attempt.Status.IN_PROGRESS,
+        )
+        item = revision.items.get()
+        AttemptResponse.objects.create(
+            attempt=attempt,
+            item=item,
+            selected_option=item.options.get(option_order=1),
+        )
+
+        def _submit_worker():
+            close_old_connections()
+            try:
+                submit_attempt(attempt)
+                return 'ok'
+            except AttemptStateError:
+                return 'conflict'
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(_submit_worker), executor.submit(_submit_worker)]
+            outcomes = sorted(f.result() for f in futures)
+
+        self.assertEqual(outcomes, ['conflict', 'ok'])
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.status, Attempt.Status.SUBMITTED)
+        self.assertEqual(attempt.score_summary.total_score, Decimal('1.000'))

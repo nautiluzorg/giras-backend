@@ -4,6 +4,8 @@ from .google_ai_studio import (
     GeneratedOptionSchema,
     GeneratedQuestionBatchSchema,
     GeneratedQuestionSchema,
+    create_google_ai_generation_run,
+    execute_google_ai_generation_run,
     run_google_ai_generation,
 )
 from .prompts import DEFAULT_PROMPT_TEMPLATE_VERSION, build_generation_prompt
@@ -16,5 +18,7 @@ __all__ = [
     'GeneratedQuestionBatchSchema',
     'GeneratedQuestionSchema',
     'build_generation_prompt',
+    'create_google_ai_generation_run',
+    'execute_google_ai_generation_run',
     'run_google_ai_generation',
 ]

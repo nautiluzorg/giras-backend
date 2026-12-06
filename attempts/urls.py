@@ -4,14 +4,13 @@ from .views import (
     AttemptDetailAPIView,
     AttemptQuestionListAPIView,
     AttemptResultAPIView,
-    CTTAnalysisRunDetailAPIView,
     CreateCTTAnalysisRunAPIView,
+    CTTAnalysisRunDetailAPIView,
     GradeAttemptResponseAPIView,
     SaveAttemptResponseAPIView,
     StartAttemptAPIView,
     SubmitAttemptAPIView,
 )
-
 
 urlpatterns = [
     path(

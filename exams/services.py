@@ -1,5 +1,5 @@
-from decimal import Decimal, InvalidOperation
 import random
+from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
 from django.db.models import Max

@@ -12,6 +12,7 @@ from config.permissions import (
     can_access_attempt,
     is_admin_user,
 )
+from config.tasks import dispatch_background_task, is_async_mode_enabled
 from exams.models import AssessmentRevision, Exam
 
 from .models import AssessmentAnalysisRun, Attempt, AttemptResponse, AttemptScore
@@ -334,13 +335,14 @@ class CreateCTTAnalysisRunAPIView(APIView):
 
     @extend_schema(
         request=CreateAnalysisRunInputSerializer,
-        responses={201: AssessmentAnalysisRunSerializer},
+        responses={201: AssessmentAnalysisRunSerializer, 202: AssessmentAnalysisRunSerializer},
     )
     def post(self, request, revision_id):
         revision = get_object_or_404(AssessmentRevision, pk=revision_id)
         input_serializer = CreateAnalysisRunInputSerializer(data=request.data)
         input_serializer.is_valid(raise_exception=True)
         attempt_ids = input_serializer.validated_data.get('attempt_ids')
+        async_override = input_serializer.validated_data.get('async_mode', None)
 
         attempts_qs = Attempt.objects.filter(
             assessment_revision=revision,
@@ -354,6 +356,17 @@ class CreateCTTAnalysisRunAPIView(APIView):
             created_by=request.user,
         )
         run.attempts.set(attempts_qs)
+
+        if is_async_mode_enabled(async_override):
+            dispatch_background_task(
+                calculate_ctt_analysis,
+                run,
+                async_override=True,
+            )
+            return Response(
+                AssessmentAnalysisRunSerializer(run).data,
+                status=status.HTTP_202_ACCEPTED,
+            )
 
         try:
             calculate_ctt_analysis(run)

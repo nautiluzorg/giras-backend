@@ -50,7 +50,6 @@ from .services.providers import (
     run_google_ai_generation,
 )
 
-
 User = get_user_model()
 
 
@@ -768,3 +767,20 @@ class AIGenerationProviderAndReviewWorkflowTests(TestCase):
         parent_question = Question.objects.get(pk=question_id)
         self.assertEqual(parent_question.question_text, 'Berapakah hasil 10 + 5 (versi 2)?')
         self.assertEqual(parent_question.published_version.id, v2_id)
+
+    @override_settings(GEMINI_API_KEY='test-key')
+    def test_ai_generation_async_mode_returns_202_accepted(self):
+        with patch('questions.views.dispatch_background_task') as mock_dispatch:
+            res = self.client.post(
+                '/api/questions/ai-generation/',
+                data={
+                    'subject': 'Matematika',
+                    'topic': 'Aljabar',
+                    'quantity': 2,
+                    'async_mode': True,
+                },
+                format='json',
+            )
+        self.assertEqual(res.status_code, 202)
+        self.assertEqual(res.data['status'], AIGenerationRun.Status.PENDING)
+        self.assertEqual(mock_dispatch.call_count, 1)

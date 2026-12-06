@@ -80,6 +80,7 @@ class AIGenerationRequestSerializer(serializers.Serializer):
         default=DEFAULT_PROMPT_TEMPLATE_VERSION,
     )
     auto_import = serializers.BooleanField(default=True)
+    async_mode = serializers.BooleanField(required=False, allow_null=True, default=None)
 
     category_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     subject_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)

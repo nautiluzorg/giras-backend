@@ -1,7 +1,6 @@
 from django.contrib.auth.models import Group
 from rest_framework.permissions import BasePermission
 
-
 ROLE_PARTICIPANT = 'Participant'
 ROLE_AUTHOR = 'Author'
 ROLE_REVIEWER = 'Reviewer'

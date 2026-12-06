@@ -1,6 +1,6 @@
 from collections import defaultdict
 from datetime import timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 from math import sqrt
 
 from django.db import transaction
@@ -22,7 +22,6 @@ from .models import (
     ItemStatistic,
     ReliabilityStatistic,
 )
-
 
 SCORE_QUANT = Decimal('0.001')
 PERCENT_QUANT = Decimal('0.001')

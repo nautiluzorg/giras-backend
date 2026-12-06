@@ -14,7 +14,6 @@ from .views import (
     SubmitQuestionVersionForReviewAPIView,
 )
 
-
 urlpatterns = [
     path(
         'exams/<int:exam_id>/questions/',

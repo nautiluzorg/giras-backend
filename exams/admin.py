@@ -1,9 +1,9 @@
 from django.contrib import admin
 
 from .models import (
+    AssessmentBlueprint,
     AssessmentItemSnapshot,
     AssessmentOptionSnapshot,
-    AssessmentBlueprint,
     AssessmentRevision,
     BlueprintRule,
     Exam,

@@ -15,8 +15,6 @@ from config.permissions import (
 )
 from questions.models import Question, QuestionVersion, QuestionVersionOption
 
-User = get_user_model()
-
 from .models import (
     AssessmentBlueprint,
     AssessmentItemSnapshot,
@@ -30,6 +28,8 @@ from .services import (
     AssessmentRevisionStateError,
     publish_assessment_revision,
 )
+
+User = get_user_model()
 
 
 def _create_question_version(
