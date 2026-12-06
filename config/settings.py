@@ -144,6 +144,7 @@ CORS_ALLOWED_ORIGINS = _get_list_env(
 
 # AI Provider
 GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', '')
+GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-2.5-flash')
 
 
 # Internationalization
