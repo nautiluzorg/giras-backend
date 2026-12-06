@@ -1,13 +1,14 @@
 from rest_framework import serializers
 
-from .models import Question, QuestionOption
+from exams.models import AssessmentItemSnapshot, AssessmentOptionSnapshot
 
 
-class QuestionOptionSerializer(serializers.ModelSerializer):
+class SnapshotOptionSerializer(serializers.ModelSerializer):
+    option_text = serializers.CharField(source='option_text_snapshot', read_only=True)
+    order = serializers.IntegerField(source='option_order', read_only=True)
 
     class Meta:
-        model = QuestionOption
-
+        model = AssessmentOptionSnapshot
         fields = [
             'id',
             'option_text',
@@ -15,19 +16,19 @@ class QuestionOptionSerializer(serializers.ModelSerializer):
         ]
 
 
-class QuestionSerializer(serializers.ModelSerializer):
-
-    options = QuestionOptionSerializer(
-        many=True,
-        read_only=True,
-    )
+class SnapshotQuestionSerializer(serializers.ModelSerializer):
+    question_text = serializers.CharField(source='question_text_snapshot', read_only=True)
+    question_type = serializers.CharField(source='question_type_snapshot', read_only=True)
+    order = serializers.IntegerField(source='question_order', read_only=True)
+    options = SnapshotOptionSerializer(many=True, read_only=True)
 
     class Meta:
-        model = Question
-
+        model = AssessmentItemSnapshot
         fields = [
             'id',
             'question_text',
+            'question_type',
             'order',
+            'weight',
             'options',
         ]

@@ -1,6 +1,8 @@
 from django.test import TestCase
+from rest_framework.test import APIClient
 
-from exams.models import Exam
+from exams.models import AssessmentRevision, Exam
+from exams.services import publish_assessment_revision
 
 from .models import (
     AIGenerationCandidate,
@@ -15,6 +17,7 @@ from .models import (
     QuestionBank,
     QuestionBankItem,
     QuestionVersion,
+    QuestionVersionOption,
     Subject,
     Topic,
 )
@@ -190,3 +193,57 @@ class AIGenerationWorkflowTests(TestCase):
         self.assertTrue(candidate.validation_errors)
         with self.assertRaises(AIGenerationValidationError):
             import_candidate_as_draft(candidate)
+
+
+class ExamSnapshotQuestionDeliveryTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.exam = Exam.objects.create(title='Snapshot Delivery Exam', duration=30)
+
+    def test_exam_questions_returns_409_without_published_revision(self):
+        response = self.client.get(f'/api/exams/{self.exam.id}/questions/')
+        self.assertEqual(response.status_code, 409)
+
+    def test_exam_questions_reads_from_snapshot_and_hides_answer_key(self):
+        question = Question.objects.create(
+            exam=None,
+            question_text='Teks awal',
+            order=1,
+        )
+        version = QuestionVersion.objects.create(
+            question=question,
+            version_number=1,
+            workflow_status=QuestionVersion.WorkflowStatus.PUBLISHED,
+            question_text='Berapakah 5 x 5?',
+            explanation='25',
+        )
+        QuestionVersionOption.objects.create(
+            version=version,
+            option_text='20',
+            order=1,
+            is_correct=False,
+        )
+        QuestionVersionOption.objects.create(
+            version=version,
+            option_text='25',
+            order=2,
+            is_correct=True,
+        )
+        revision = AssessmentRevision.objects.create(exam=self.exam, revision_number=1)
+        publish_assessment_revision(revision, item_specs=[version])
+
+        # Mutate source version after publish: delivery must still serve snapshot text
+        version.question_text = 'Teks sumber diubah setelah publish'
+        version.save(update_fields=['question_text'])
+
+        response = self.client.get(f'/api/exams/{self.exam.id}/questions/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data), 1)
+        item = response.data[0]
+        self.assertEqual(item['question_text'], 'Berapakah 5 x 5?')
+        self.assertEqual(item['question_type'], Question.QuestionType.SINGLE_CHOICE)
+        self.assertNotIn('explanation', item)
+        self.assertNotIn('explanation_snapshot', item)
+        for option in item['options']:
+            self.assertNotIn('is_correct', option)
+            self.assertNotIn('is_correct_snapshot', option)
