@@ -5,6 +5,8 @@ from .views import (
     AIGenerationRunDetailAPIView,
     ExamQuestionListAPIView,
     PublishQuestionVersionAPIView,
+    QuestionCreateAPIView,
+    QuestionVersionBranchAPIView,
     QuestionVersionDetailAPIView,
     QuestionVersionListAPIView,
     RetireQuestionVersionAPIView,
@@ -18,6 +20,16 @@ urlpatterns = [
         'exams/<int:exam_id>/questions/',
         ExamQuestionListAPIView.as_view(),
         name='exam-question-list',
+    ),
+    path(
+        'questions/',
+        QuestionCreateAPIView.as_view(),
+        name='question-create',
+    ),
+    path(
+        'questions/<int:question_id>/versions/',
+        QuestionVersionBranchAPIView.as_view(),
+        name='question-version-branch',
     ),
     path(
         'questions/ai-generation/',

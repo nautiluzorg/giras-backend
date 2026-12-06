@@ -13,6 +13,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 from datetime import timedelta
 import os
 from pathlib import Path
+import sys
 
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
@@ -68,6 +69,7 @@ INSTALLED_APPS = [
     'corsheaders',
     #Third party
     'rest_framework',
+    'drf_spectacular',
     #Local apps
     'exams',
     'attempts',
@@ -156,10 +158,28 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
     ],
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+    'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
+    'PAGE_SIZE': 20,
     'DEFAULT_THROTTLE_RATES': {
         'login': os.getenv('THROTTLE_RATE_LOGIN', '20/min'),
         'ai_generation': os.getenv('THROTTLE_RATE_AI_GENERATION', '10/min'),
     },
+}
+
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'GIRAS Backend API',
+    'DESCRIPTION': (
+        'API platform online assessment digital: bank soal berversi, AI question generation, '
+        'review manual, immutable exam snapshot, pengerjaan peserta, dan analisis CTT.'
+    ),
+    'VERSION': '1.0.0',
+    'SERVE_INCLUDE_SCHEMA': False,
+    'SERVE_PERMISSIONS': (
+        ['rest_framework.permissions.AllowAny']
+        if DEBUG
+        else ['config.permissions.IsInternalStaff']
+    ),
 }
 
 SIMPLE_JWT = {
@@ -171,6 +191,11 @@ SIMPLE_JWT = {
     ),
     'AUTH_HEADER_TYPES': ('Bearer',),
 }
+
+if 'test' in sys.argv:
+    PASSWORD_HASHERS = [
+        'django.contrib.auth.hashers.MD5PasswordHasher',
+    ]
 
 
 # Internationalization

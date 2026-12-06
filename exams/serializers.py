@@ -30,6 +30,11 @@ class PublishAssessmentRevisionInputSerializer(serializers.Serializer):
     retire_previous = serializers.BooleanField(required=False, default=True)
 
 
+class CreateAssessmentRevisionInputSerializer(serializers.Serializer):
+    blueprint_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    seed = serializers.IntegerField(required=False, allow_null=True)
+
+
 class AssessmentRevisionSerializer(serializers.ModelSerializer):
     item_count = serializers.SerializerMethodField()
 

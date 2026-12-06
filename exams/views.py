@@ -1,48 +1,129 @@
 from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import extend_schema
 
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from config.permissions import IsAdminRole
+from config.permissions import IsAdminRole, IsInternalStaff
 
-from .models import AssessmentRevision, Exam
+from .models import AssessmentBlueprint, AssessmentRevision, Exam
 from .serializers import (
     AssessmentRevisionSerializer,
+    CreateAssessmentRevisionInputSerializer,
     ExamSerializer,
     PublishAssessmentRevisionInputSerializer,
 )
 from .services import (
     AssessmentPublishError,
     AssessmentRevisionStateError,
+    BlueprintGenerationError,
+    create_draft_revision,
+    create_draft_revision_from_blueprint,
     publish_assessment_revision,
 )
 
 
 class ExamListAPIView(APIView):
-    permission_classes = [IsAuthenticated]
+    def get_permissions(self):
+        if self.request.method == 'POST':
+            return [IsAdminRole()]
+        return [IsAuthenticated()]
 
+    @extend_schema(operation_id='exams_list', responses=ExamSerializer(many=True))
     def get(self, request):
         exams = Exam.objects.filter(is_active=True).order_by('id')
         serializer = ExamSerializer(exams, many=True)
-
         return Response(serializer.data)
+
+    @extend_schema(request=ExamSerializer, responses={201: ExamSerializer})
+    def post(self, request):
+        serializer = ExamSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        exam = serializer.save()
+        return Response(ExamSerializer(exam).data, status=status.HTTP_201_CREATED)
 
 
 class ExamDetailAPIView(APIView):
-    permission_classes = [IsAuthenticated]
+    def get_permissions(self):
+        if self.request.method in {'PATCH', 'PUT'}:
+            return [IsAdminRole()]
+        return [IsAuthenticated()]
 
+    @extend_schema(operation_id='exams_detail', responses=ExamSerializer)
     def get(self, request, pk):
         exam = get_object_or_404(Exam, pk=pk, is_active=True)
         serializer = ExamSerializer(exam)
-
         return Response(serializer.data)
+
+    @extend_schema(request=ExamSerializer, responses=ExamSerializer)
+    def patch(self, request, pk):
+        exam = get_object_or_404(Exam, pk=pk)
+        serializer = ExamSerializer(exam, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        exam = serializer.save()
+        return Response(ExamSerializer(exam).data, status=status.HTTP_200_OK)
+
+    @extend_schema(request=ExamSerializer, responses=ExamSerializer)
+    def put(self, request, pk):
+        exam = get_object_or_404(Exam, pk=pk)
+        serializer = ExamSerializer(exam, data=request.data)
+        serializer.is_valid(raise_exception=True)
+        exam = serializer.save()
+        return Response(ExamSerializer(exam).data, status=status.HTTP_200_OK)
+
+
+class ExamRevisionListCreateAPIView(APIView):
+    def get_permissions(self):
+        if self.request.method == 'POST':
+            return [IsAdminRole()]
+        return [IsInternalStaff()]
+
+    @extend_schema(responses=AssessmentRevisionSerializer(many=True))
+    def get(self, request, exam_id):
+        exam = get_object_or_404(Exam, pk=exam_id)
+        revisions = exam.revisions.order_by('-revision_number')
+        return Response(AssessmentRevisionSerializer(revisions, many=True).data)
+
+    @extend_schema(
+        request=CreateAssessmentRevisionInputSerializer,
+        responses={201: AssessmentRevisionSerializer},
+    )
+    def post(self, request, exam_id):
+        exam = get_object_or_404(Exam, pk=exam_id)
+        input_serializer = CreateAssessmentRevisionInputSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        validated = input_serializer.validated_data
+
+        blueprint_id = validated.get('blueprint_id')
+        if blueprint_id is not None:
+            blueprint = get_object_or_404(AssessmentBlueprint, pk=blueprint_id)
+            try:
+                revision = create_draft_revision_from_blueprint(
+                    exam,
+                    blueprint,
+                    created_by=request.user,
+                    seed=validated.get('seed'),
+                )
+            except BlueprintGenerationError as exc:
+                return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            revision = create_draft_revision(exam, created_by=request.user)
+
+        return Response(
+            AssessmentRevisionSerializer(revision).data,
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class PublishAssessmentRevisionAPIView(APIView):
     permission_classes = [IsAdminRole]
 
+    @extend_schema(
+        request=PublishAssessmentRevisionInputSerializer,
+        responses=AssessmentRevisionSerializer,
+    )
     def post(self, request, revision_id):
         revision = get_object_or_404(AssessmentRevision, pk=revision_id)
         input_serializer = PublishAssessmentRevisionInputSerializer(data=request.data)

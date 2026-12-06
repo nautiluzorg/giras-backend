@@ -1,4 +1,5 @@
 from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -46,6 +47,10 @@ def _get_authorized_attempt(request, attempt_id, *, select_related=()):
 class StartAttemptAPIView(APIView):
     permission_classes = [IsParticipantOrAdmin]
 
+    @extend_schema(
+        request=StartAttemptInputSerializer,
+        responses={201: AttemptSerializer},
+    )
     def post(self, request, exam_id):
         try:
             exam = Exam.objects.get(
@@ -84,6 +89,7 @@ class StartAttemptAPIView(APIView):
 class AttemptDetailAPIView(APIView):
     permission_classes = [IsParticipantOrAdmin]
 
+    @extend_schema(responses=AttemptSerializer)
     def get(self, request, attempt_id):
         attempt, forbidden = _get_authorized_attempt(request, attempt_id)
         if forbidden is not None:
@@ -97,6 +103,7 @@ class AttemptDetailAPIView(APIView):
 class AttemptQuestionListAPIView(APIView):
     permission_classes = [IsParticipantOrAdmin]
 
+    @extend_schema(responses=AttemptQuestionSnapshotSerializer(many=True))
     def get(self, request, attempt_id):
         attempt, forbidden = _get_authorized_attempt(
             request,
@@ -163,9 +170,17 @@ class SaveAttemptResponseAPIView(APIView):
         serializer = AttemptResponseSavedSerializer(response)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
+    @extend_schema(
+        request=SaveAttemptResponseInputSerializer,
+        responses=AttemptResponseSavedSerializer,
+    )
     def post(self, request, attempt_id):
         return self._save(request, attempt_id)
 
+    @extend_schema(
+        request=SaveAttemptResponseInputSerializer,
+        responses=AttemptResponseSavedSerializer,
+    )
     def put(self, request, attempt_id):
         return self._save(request, attempt_id)
 
@@ -173,6 +188,7 @@ class SaveAttemptResponseAPIView(APIView):
 class SubmitAttemptAPIView(APIView):
     permission_classes = [IsParticipantOrAdmin]
 
+    @extend_schema(request=None, responses=dict)
     def post(self, request, attempt_id):
         attempt, forbidden = _get_authorized_attempt(request, attempt_id)
         if forbidden is not None:
@@ -198,6 +214,7 @@ class SubmitAttemptAPIView(APIView):
 class AttemptResultAPIView(APIView):
     permission_classes = [IsParticipantOrAdmin]
 
+    @extend_schema(responses=dict)
     def get(self, request, attempt_id):
         attempt, forbidden = _get_authorized_attempt(
             request,

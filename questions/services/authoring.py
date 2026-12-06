@@ -1,0 +1,296 @@
+from django.db import transaction
+from django.db.models import Max
+
+from ..models import (
+    AssessmentCategory,
+    CognitiveLevel,
+    KnowledgeDimension,
+    Question,
+    QuestionAuditLog,
+    QuestionBank,
+    QuestionBankItem,
+    QuestionStatusHistory,
+    QuestionVersion,
+    QuestionVersionOption,
+    Subject,
+    Subtopic,
+    Topic,
+)
+from .ai_generation import AIGenerationValidationError, normalize_question_payload
+from .review import QuestionWorkflowStateError
+
+
+class QuestionAuthoringError(ValueError):
+    """Raised when manual authoring or versioning input is invalid."""
+
+
+EDITABLE_WORKFLOW_STATUSES = {
+    QuestionVersion.WorkflowStatus.DRAFT,
+    QuestionVersion.WorkflowStatus.REVISION_REQUIRED,
+}
+
+
+def _resolve_metadata(data: dict) -> dict:
+    mapping = {
+        'category': (AssessmentCategory, 'category_id'),
+        'subject': (Subject, 'subject_id'),
+        'topic': (Topic, 'topic_id'),
+        'subtopic': (Subtopic, 'subtopic_id'),
+        'cognitive_level': (CognitiveLevel, 'cognitive_level_id'),
+        'knowledge_dimension': (KnowledgeDimension, 'knowledge_dimension_id'),
+    }
+    resolved = {}
+    for field_name, (model_cls, input_key) in mapping.items():
+        if input_key in data:
+            obj_id = data.get(input_key)
+            if obj_id is None:
+                resolved[field_name] = None
+            else:
+                obj = model_cls.objects.filter(pk=obj_id).first()
+                if obj is None:
+                    raise QuestionAuthoringError(f'{input_key} ({obj_id}) tidak ditemukan.')
+                resolved[field_name] = obj
+    return resolved
+
+
+@transaction.atomic
+def create_manual_question(
+    payload: dict,
+    *,
+    author=None,
+) -> QuestionVersion:
+    """Create a new Question and its initial DRAFT QuestionVersion v1."""
+    try:
+        normalized = normalize_question_payload(payload)
+    except AIGenerationValidationError as exc:
+        raise QuestionAuthoringError(str(exc)) from exc
+
+    metadata = _resolve_metadata(payload)
+    question_bank_id = payload.get('question_bank_id')
+    question_bank = None
+    if question_bank_id is not None:
+        question_bank = QuestionBank.objects.filter(pk=question_bank_id).first()
+        if question_bank is None:
+            raise QuestionAuthoringError(
+                f'question_bank_id ({question_bank_id}) tidak ditemukan.'
+            )
+
+    question = Question.objects.create(
+        exam=None,
+        question_text=normalized['question_text'],
+        order=1,
+        question_type=normalized['question_type'],
+        difficulty=normalized['difficulty'],
+        language=normalized['language'],
+        explanation=normalized['explanation'],
+        is_ai_generated=False,
+        author=author,
+        **metadata,
+    )
+    if question_bank is not None:
+        QuestionBankItem.objects.get_or_create(
+            bank=question_bank,
+            question=question,
+            defaults={'added_by': author},
+        )
+
+    version = QuestionVersion.objects.create(
+        question=question,
+        version_number=1,
+        workflow_status=QuestionVersion.WorkflowStatus.DRAFT,
+        question_text=normalized['question_text'],
+        explanation=normalized['explanation'],
+        question_type=normalized['question_type'],
+        difficulty=normalized['difficulty'],
+        language=normalized['language'],
+        revision_reason=payload.get('revision_reason', '') or 'Initial manual draft.',
+        is_ai_generated=False,
+        author=author,
+        **metadata,
+    )
+    QuestionVersionOption.objects.bulk_create([
+        QuestionVersionOption(
+            version=version,
+            option_text=opt['option_text'],
+            order=opt['order'],
+            is_correct=opt['is_correct'],
+        )
+        for opt in normalized['options']
+    ])
+
+    QuestionStatusHistory.objects.create(
+        version=version,
+        from_status='',
+        to_status=QuestionVersion.WorkflowStatus.DRAFT,
+        changed_by=author,
+        comment='Manual question draft created.',
+    )
+    QuestionAuditLog.objects.create(
+        question=question,
+        version=version,
+        actor=author,
+        action=QuestionAuditLog.Action.CREATED,
+        details='Created manual QuestionVersion v1 (DRAFT).',
+    )
+    return version
+
+
+@transaction.atomic
+def update_question_version(
+    version: QuestionVersion,
+    payload: dict,
+    *,
+    actor=None,
+) -> QuestionVersion:
+    """Update content/options/metadata of a DRAFT or REVISION_REQUIRED version."""
+    locked = (
+        QuestionVersion.objects
+        .select_for_update()
+        .select_related('question')
+        .prefetch_related('options')
+        .get(pk=version.pk)
+    )
+    if locked.workflow_status not in EDITABLE_WORKFLOW_STATUSES:
+        raise QuestionWorkflowStateError(
+            f'QuestionVersion berstatus {locked.workflow_status} tidak dapat diedit. '
+            'Buat versi baru jika soal sudah dipublish.'
+        )
+
+    existing_options = [
+        {'option_text': opt.option_text, 'is_correct': opt.is_correct}
+        for opt in locked.options.all().order_by('order')
+    ]
+    merged_payload = {
+        'question_text': payload.get('question_text', locked.question_text),
+        'question_type': payload.get('question_type', locked.question_type),
+        'difficulty': payload.get('difficulty', locked.difficulty),
+        'language': payload.get('language', locked.language),
+        'explanation': payload.get('explanation', locked.explanation),
+        'options': payload['options'] if 'options' in payload else existing_options,
+    }
+    try:
+        normalized = normalize_question_payload(merged_payload)
+    except AIGenerationValidationError as exc:
+        raise QuestionAuthoringError(str(exc)) from exc
+
+    metadata = _resolve_metadata(payload)
+
+    locked.question_text = normalized['question_text']
+    locked.question_type = normalized['question_type']
+    locked.difficulty = normalized['difficulty']
+    locked.language = normalized['language']
+    locked.explanation = normalized['explanation']
+    if 'revision_reason' in payload:
+        locked.revision_reason = payload['revision_reason'] or ''
+    for field_name, value in metadata.items():
+        setattr(locked, field_name, value)
+    locked.save()
+
+    if 'options' in payload:
+        if locked.assessment_snapshots.exists():
+            raise QuestionWorkflowStateError(
+                'Opsi tidak dapat diubah karena versi ini sudah direferensikan snapshot.'
+            )
+        locked.options.all().delete()
+        QuestionVersionOption.objects.bulk_create([
+            QuestionVersionOption(
+                version=locked,
+                option_text=opt['option_text'],
+                order=opt['order'],
+                is_correct=opt['is_correct'],
+            )
+            for opt in normalized['options']
+        ])
+
+    QuestionAuditLog.objects.create(
+        question=locked.question,
+        version=locked,
+        actor=actor,
+        action=QuestionAuditLog.Action.UPDATED,
+        details=f'Updated QuestionVersion v{locked.version_number}.',
+    )
+    return locked
+
+
+@transaction.atomic
+def create_new_question_version(
+    question: Question,
+    *,
+    source_version: QuestionVersion | None = None,
+    author=None,
+    revision_reason: str = '',
+) -> QuestionVersion:
+    """Clone an existing QuestionVersion into the next version number in DRAFT."""
+    locked_question = Question.objects.select_for_update().get(pk=question.pk)
+    if source_version is None:
+        base = (
+            locked_question.versions
+            .prefetch_related('options', 'competencies', 'learning_objectives', 'learning_indicators', 'tags')
+            .order_by('-version_number')
+            .first()
+        )
+    else:
+        if source_version.question_id != locked_question.pk:
+            raise QuestionAuthoringError('source_version bukan milik question ini.')
+        base = (
+            QuestionVersion.objects
+            .prefetch_related('options', 'competencies', 'learning_objectives', 'learning_indicators', 'tags')
+            .get(pk=source_version.pk)
+        )
+
+    if base is None:
+        raise QuestionAuthoringError('Question belum memiliki versi awal untuk dikloning.')
+
+    max_num = (
+        locked_question.versions.aggregate(max_v=Max('version_number')).get('max_v') or 0
+    )
+    new_version = QuestionVersion.objects.create(
+        question=locked_question,
+        version_number=max_num + 1,
+        workflow_status=QuestionVersion.WorkflowStatus.DRAFT,
+        question_text=base.question_text,
+        explanation=base.explanation,
+        question_type=base.question_type,
+        difficulty=base.difficulty,
+        language=base.language,
+        revision_reason=revision_reason or f'New version branched from v{base.version_number}.',
+        is_ai_generated=base.is_ai_generated,
+        category=base.category,
+        subject=base.subject,
+        topic=base.topic,
+        subtopic=base.subtopic,
+        cognitive_level=base.cognitive_level,
+        knowledge_dimension=base.knowledge_dimension,
+        source=base.source,
+        author=author or base.author,
+    )
+    new_version.competencies.set(base.competencies.all())
+    new_version.learning_objectives.set(base.learning_objectives.all())
+    new_version.learning_indicators.set(base.learning_indicators.all())
+    new_version.tags.set(base.tags.all())
+
+    QuestionVersionOption.objects.bulk_create([
+        QuestionVersionOption(
+            version=new_version,
+            option_text=opt.option_text,
+            order=opt.order,
+            is_correct=opt.is_correct,
+        )
+        for opt in base.options.all().order_by('order')
+    ])
+
+    QuestionStatusHistory.objects.create(
+        version=new_version,
+        from_status='',
+        to_status=QuestionVersion.WorkflowStatus.DRAFT,
+        changed_by=author,
+        comment=new_version.revision_reason,
+    )
+    QuestionAuditLog.objects.create(
+        question=locked_question,
+        version=new_version,
+        actor=author,
+        action=QuestionAuditLog.Action.CREATED,
+        details=f'Branched v{new_version.version_number} from v{base.version_number}.',
+    )
+    return new_version

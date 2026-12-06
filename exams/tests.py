@@ -18,9 +18,11 @@ from questions.models import Question, QuestionVersion, QuestionVersionOption
 User = get_user_model()
 
 from .models import (
+    AssessmentBlueprint,
     AssessmentItemSnapshot,
     AssessmentOptionSnapshot,
     AssessmentRevision,
+    BlueprintRule,
     Exam,
 )
 from .services import (
@@ -255,3 +257,75 @@ class AssessmentPublishAndImmutabilityTests(TestCase):
                 client.post(f'/api/exams/revisions/{revision.id}/publish/', data={}, format='json').status_code,
                 403,
             )
+
+    def test_openapi_schema_exam_crud_and_blueprint_revision_generation(self):
+        # OpenAPI schema and Swagger docs render cleanly
+        schema_res = self.client.get('/api/schema/')
+        self.assertEqual(schema_res.status_code, 200)
+        docs_res = self.client.get('/api/docs/')
+        self.assertEqual(docs_res.status_code, 200)
+
+        # Admin creates and updates an exam
+        create_res = self.client.post(
+            '/api/exams/',
+            data={'title': 'Tryout Blueprint', 'duration': 90},
+            format='json',
+        )
+        self.assertEqual(create_res.status_code, 201)
+        new_exam_id = create_res.data['id']
+
+        patch_res = self.client.patch(
+            f'/api/exams/{new_exam_id}/',
+            data={'duration': 75},
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertEqual(patch_res.data['duration'], 75)
+
+        # Create blueprint with a rule requiring 2 EASY SINGLE_CHOICE published questions
+        bp = AssessmentBlueprint.objects.create(code='BP-MATH', name='Blueprint Matematika')
+        BlueprintRule.objects.create(
+            blueprint=bp,
+            difficulty_code=Question.Difficulty.EASY,
+            question_type=Question.QuestionType.SINGLE_CHOICE,
+            quantity=2,
+            weight=Decimal('5.000'),
+        )
+
+        # Insufficient questions -> 400
+        fail_res = self.client.post(
+            f'/api/exams/{new_exam_id}/revisions/',
+            data={'blueprint_id': bp.id, 'seed': 42},
+            format='json',
+        )
+        self.assertEqual(fail_res.status_code, 400)
+
+        # Create 2 PUBLISHED EASY questions
+        for idx in range(1, 3):
+            v = _create_question_version(text=f'Soal blueprint {idx}')
+            v.difficulty = Question.Difficulty.EASY
+            v.save(update_fields=['difficulty'])
+
+        gen_rev = self.client.post(
+            f'/api/exams/{new_exam_id}/revisions/',
+            data={'blueprint_id': bp.id, 'seed': 42},
+            format='json',
+        )
+        self.assertEqual(gen_rev.status_code, 201)
+        self.assertEqual(gen_rev.data['status'], AssessmentRevision.Status.DRAFT)
+        self.assertEqual(gen_rev.data['item_count'], 2)
+
+        # Publish the blueprint-generated revision without passing item_specs
+        pub_res = self.client.post(
+            f"/api/exams/revisions/{gen_rev.data['id']}/publish/",
+            data={},
+            format='json',
+        )
+        self.assertEqual(pub_res.status_code, 200)
+        self.assertEqual(pub_res.data['status'], AssessmentRevision.Status.PUBLISHED)
+        self.assertEqual(pub_res.data['item_count'], 2)
+
+        # List revisions for exam
+        revs_res = self.client.get(f'/api/exams/{new_exam_id}/revisions/')
+        self.assertEqual(revs_res.status_code, 200)
+        self.assertEqual(len(revs_res.data), 1)

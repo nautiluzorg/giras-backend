@@ -1,4 +1,5 @@
 from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -12,16 +13,25 @@ from config.throttles import AIGenerationRateThrottle
 from exams.models import Exam
 from exams.services import get_active_revision
 
-from .models import AIGenerationRun, QuestionVersion
+from .models import AIGenerationRun, Question, QuestionVersion
 from .serializers import (
     AIGenerationRequestSerializer,
     AIGenerationRunSerializer,
+    CreateNewQuestionVersionInputSerializer,
+    QuestionManualCreateSerializer,
     QuestionReviewInputSerializer,
     QuestionReviewSerializer,
     QuestionVersionDetailSerializer,
     QuestionVersionListSerializer,
+    QuestionVersionUpdateSerializer,
     SnapshotQuestionSerializer,
     WorkflowCommentInputSerializer,
+)
+from .services.authoring import (
+    QuestionAuthoringError,
+    create_manual_question,
+    create_new_question_version,
+    update_question_version,
 )
 from .services.providers import (
     AIProviderConfigurationError,
@@ -42,6 +52,7 @@ from .services.review import (
 class ExamQuestionListAPIView(APIView):
     permission_classes = [IsInternalStaff]
 
+    @extend_schema(responses=SnapshotQuestionSerializer(many=True))
     def get(self, request, exam_id):
         exam = get_object_or_404(
             Exam,
@@ -65,6 +76,10 @@ class AIGenerationRunCreateAPIView(APIView):
     permission_classes = [IsAuthorOrAdmin]
     throttle_classes = [AIGenerationRateThrottle]
 
+    @extend_schema(
+        request=AIGenerationRequestSerializer,
+        responses={201: AIGenerationRunSerializer},
+    )
     def post(self, request):
         if isinstance(request.data, dict) and 'api_key' in request.data:
             return Response(
@@ -107,6 +122,7 @@ class AIGenerationRunCreateAPIView(APIView):
 class AIGenerationRunDetailAPIView(APIView):
     permission_classes = [IsInternalStaff]
 
+    @extend_schema(responses=AIGenerationRunSerializer)
     def get(self, request, run_id):
         run = get_object_or_404(
             AIGenerationRun.objects.prefetch_related('candidates'),
@@ -118,6 +134,10 @@ class AIGenerationRunDetailAPIView(APIView):
 class QuestionVersionListAPIView(APIView):
     permission_classes = [IsInternalStaff]
 
+    @extend_schema(
+        operation_id='question_versions_list',
+        responses=QuestionVersionListSerializer(many=True),
+    )
     def get(self, request):
         queryset = QuestionVersion.objects.prefetch_related('options').order_by('-created_at', '-id')
 
@@ -153,9 +173,83 @@ class QuestionVersionListAPIView(APIView):
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 
-class QuestionVersionDetailAPIView(APIView):
-    permission_classes = [IsInternalStaff]
+class QuestionCreateAPIView(APIView):
+    permission_classes = [IsAuthorOrAdmin]
 
+    @extend_schema(
+        request=QuestionManualCreateSerializer,
+        responses={201: QuestionVersionDetailSerializer},
+    )
+    def post(self, request):
+        input_serializer = QuestionManualCreateSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+
+        try:
+            version = create_manual_question(
+                input_serializer.validated_data,
+                author=request.user,
+            )
+        except QuestionAuthoringError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        version = QuestionVersion.objects.prefetch_related(
+            'options', 'reviews', 'status_history',
+        ).get(pk=version.pk)
+        return Response(
+            QuestionVersionDetailSerializer(version).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class QuestionVersionBranchAPIView(APIView):
+    permission_classes = [IsAuthorOrAdmin]
+
+    @extend_schema(
+        request=CreateNewQuestionVersionInputSerializer,
+        responses={201: QuestionVersionDetailSerializer},
+    )
+    def post(self, request, question_id):
+        question = get_object_or_404(Question, pk=question_id)
+        input_serializer = CreateNewQuestionVersionInputSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        validated = input_serializer.validated_data
+
+        source_version = None
+        if validated.get('source_version_id'):
+            source_version = get_object_or_404(
+                QuestionVersion,
+                pk=validated['source_version_id'],
+            )
+
+        try:
+            new_version = create_new_question_version(
+                question,
+                source_version=source_version,
+                author=request.user,
+                revision_reason=validated.get('revision_reason', ''),
+            )
+        except QuestionAuthoringError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        new_version = QuestionVersion.objects.prefetch_related(
+            'options', 'reviews', 'status_history',
+        ).get(pk=new_version.pk)
+        return Response(
+            QuestionVersionDetailSerializer(new_version).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class QuestionVersionDetailAPIView(APIView):
+    def get_permissions(self):
+        if self.request.method in {'PATCH', 'PUT'}:
+            return [IsAuthorOrAdmin()]
+        return [IsInternalStaff()]
+
+    @extend_schema(
+        operation_id='question_versions_detail',
+        responses=QuestionVersionDetailSerializer,
+    )
     def get(self, request, version_id):
         version = get_object_or_404(
             QuestionVersion.objects.prefetch_related('options', 'reviews', 'status_history'),
@@ -166,10 +260,52 @@ class QuestionVersionDetailAPIView(APIView):
             status=status.HTTP_200_OK,
         )
 
+    def _update(self, request, version_id):
+        version = get_object_or_404(QuestionVersion, pk=version_id)
+        input_serializer = QuestionVersionUpdateSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+
+        try:
+            updated = update_question_version(
+                version,
+                input_serializer.validated_data,
+                actor=request.user,
+            )
+        except QuestionWorkflowStateError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+        except QuestionAuthoringError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        updated = QuestionVersion.objects.prefetch_related(
+            'options', 'reviews', 'status_history',
+        ).get(pk=updated.pk)
+        return Response(
+            QuestionVersionDetailSerializer(updated).data,
+            status=status.HTTP_200_OK,
+        )
+
+    @extend_schema(
+        request=QuestionVersionUpdateSerializer,
+        responses=QuestionVersionDetailSerializer,
+    )
+    def patch(self, request, version_id):
+        return self._update(request, version_id)
+
+    @extend_schema(
+        request=QuestionVersionUpdateSerializer,
+        responses=QuestionVersionDetailSerializer,
+    )
+    def put(self, request, version_id):
+        return self._update(request, version_id)
+
 
 class SubmitQuestionVersionForReviewAPIView(APIView):
     permission_classes = [IsAuthorOrAdmin]
 
+    @extend_schema(
+        request=WorkflowCommentInputSerializer,
+        responses=QuestionVersionDetailSerializer,
+    )
     def post(self, request, version_id):
         version = get_object_or_404(QuestionVersion, pk=version_id)
         input_serializer = WorkflowCommentInputSerializer(data=request.data)
@@ -193,6 +329,10 @@ class SubmitQuestionVersionForReviewAPIView(APIView):
 class ReviewQuestionVersionAPIView(APIView):
     permission_classes = [IsReviewerOrAdmin]
 
+    @extend_schema(
+        request=QuestionReviewInputSerializer,
+        responses={201: dict},
+    )
     def post(self, request, version_id):
         version = get_object_or_404(QuestionVersion, pk=version_id)
         input_serializer = QuestionReviewInputSerializer(data=request.data)
@@ -229,6 +369,10 @@ class ReviewQuestionVersionAPIView(APIView):
 class PublishQuestionVersionAPIView(APIView):
     permission_classes = [IsReviewerOrAdmin]
 
+    @extend_schema(
+        request=WorkflowCommentInputSerializer,
+        responses=QuestionVersionDetailSerializer,
+    )
     def post(self, request, version_id):
         version = get_object_or_404(QuestionVersion, pk=version_id)
         input_serializer = WorkflowCommentInputSerializer(data=request.data)
@@ -252,6 +396,10 @@ class PublishQuestionVersionAPIView(APIView):
 class RetireQuestionVersionAPIView(APIView):
     permission_classes = [IsReviewerOrAdmin]
 
+    @extend_schema(
+        request=WorkflowCommentInputSerializer,
+        responses=QuestionVersionDetailSerializer,
+    )
     def post(self, request, version_id):
         version = get_object_or_404(QuestionVersion, pk=version_id)
         input_serializer = WorkflowCommentInputSerializer(data=request.data)

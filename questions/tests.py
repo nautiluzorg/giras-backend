@@ -678,3 +678,75 @@ class AIGenerationProviderAndReviewWorkflowTests(TestCase):
         )
         self.assertEqual(retire.status_code, 200)
         self.assertEqual(retire.data['workflow_status'], QuestionVersion.WorkflowStatus.RETIRED)
+
+    def test_manual_question_authoring_edit_guard_and_version_branching(self):
+        # Author creates a manual question -> v1 DRAFT
+        create_res = self.client.post(
+            '/api/questions/',
+            data={
+                'question_text': 'Berapakah 10 + 5?',
+                'question_type': 'SINGLE_CHOICE',
+                'difficulty': 'EASY',
+                'explanation': '10 + 5 = 15',
+                'subject_id': self.subject.id,
+                'question_bank_id': self.bank.id,
+                'options': [
+                    {'option_text': '14', 'is_correct': False},
+                    {'option_text': '15', 'is_correct': True},
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(create_res.status_code, 201)
+        v1_id = create_res.data['id']
+        question_id = create_res.data['question']
+        self.assertEqual(create_res.data['version_number'], 1)
+        self.assertEqual(create_res.data['workflow_status'], QuestionVersion.WorkflowStatus.DRAFT)
+        self.assertFalse(create_res.data['is_ai_generated'])
+
+        # Author can edit DRAFT version
+        patch_res = self.client.patch(
+            f'/api/questions/versions/{v1_id}/',
+            data={
+                'question_text': 'Berapakah hasil 10 + 5?',
+                'options': [
+                    {'option_text': '12', 'is_correct': False},
+                    {'option_text': '15', 'is_correct': True},
+                    {'option_text': '18', 'is_correct': False},
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertEqual(patch_res.data['question_text'], 'Berapakah hasil 10 + 5?')
+        self.assertEqual(len(patch_res.data['options']), 3)
+
+        # Submit -> Approve -> Publish v1
+        self.client.post(f'/api/questions/versions/{v1_id}/submit-review/', format='json')
+        reviewer_client = APIClient()
+        reviewer_client.force_authenticate(user=self.reviewer)
+        reviewer_client.post(
+            f'/api/questions/versions/{v1_id}/reviews/',
+            data={'decision': QuestionReview.Decision.APPROVED},
+            format='json',
+        )
+        reviewer_client.post(f'/api/questions/versions/{v1_id}/publish/', format='json')
+
+        # Editing PUBLISHED version must return 409 Conflict
+        blocked_edit = self.client.patch(
+            f'/api/questions/versions/{v1_id}/',
+            data={'question_text': 'Tidak boleh diubah'},
+            format='json',
+        )
+        self.assertEqual(blocked_edit.status_code, 409)
+
+        # Branch v2 in DRAFT from v1
+        branch_res = self.client.post(
+            f'/api/questions/{question_id}/versions/',
+            data={'revision_reason': 'Perbaikan redaksi soal'},
+            format='json',
+        )
+        self.assertEqual(branch_res.status_code, 201)
+        self.assertEqual(branch_res.data['version_number'], 2)
+        self.assertEqual(branch_res.data['workflow_status'], QuestionVersion.WorkflowStatus.DRAFT)
+        self.assertEqual(len(branch_res.data['options']), 3)

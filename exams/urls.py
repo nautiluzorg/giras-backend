@@ -3,6 +3,7 @@ from django.urls import path
 from .views import (
     ExamDetailAPIView,
     ExamListAPIView,
+    ExamRevisionListCreateAPIView,
     PublishAssessmentRevisionAPIView,
 )
 
@@ -10,6 +11,11 @@ from .views import (
 urlpatterns = [
     path('', ExamListAPIView.as_view(), name='exam-list'),
     path('<int:pk>/', ExamDetailAPIView.as_view(), name='exam-detail'),
+    path(
+        '<int:exam_id>/revisions/',
+        ExamRevisionListCreateAPIView.as_view(),
+        name='exam-revision-list-create',
+    ),
     path(
         'revisions/<int:revision_id>/publish/',
         PublishAssessmentRevisionAPIView.as_view(),

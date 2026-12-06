@@ -1,14 +1,18 @@
 from decimal import Decimal, InvalidOperation
+import random
 
 from django.db import transaction
+from django.db.models import Max
 from django.utils import timezone
 
 from questions.models import Question, QuestionVersion
 
 from .models import (
+    AssessmentBlueprint,
     AssessmentItemSnapshot,
     AssessmentOptionSnapshot,
     AssessmentRevision,
+    BlueprintRule,
     Exam,
 )
 
@@ -19,6 +23,10 @@ class AssessmentPublishError(ValueError):
 
 class AssessmentRevisionStateError(AssessmentPublishError):
     """Raised when an assessment revision is not in a publishable state."""
+
+
+class BlueprintGenerationError(AssessmentPublishError):
+    """Raised when a blueprint cannot produce a complete draft revision."""
 
 
 PUBLISHABLE_WORKFLOW_STATUSES = {
@@ -255,3 +263,113 @@ def publish_assessment_revision(
     locked_revision.published_at = timezone.now()
     locked_revision.save(update_fields=['status', 'published_at'])
     return locked_revision
+
+
+@transaction.atomic
+def create_draft_revision(
+    exam: Exam,
+    *,
+    blueprint: AssessmentBlueprint | None = None,
+    created_by=None,
+) -> AssessmentRevision:
+    """Create the next sequential DRAFT AssessmentRevision for an exam."""
+    locked_exam = Exam.objects.select_for_update().get(pk=exam.pk)
+    max_rev = (
+        locked_exam.revisions.aggregate(max_num=Max('revision_number')).get('max_num') or 0
+    )
+    return AssessmentRevision.objects.create(
+        exam=locked_exam,
+        blueprint=blueprint,
+        revision_number=max_rev + 1,
+        status=AssessmentRevision.Status.DRAFT,
+        created_by=created_by,
+    )
+
+
+@transaction.atomic
+def create_draft_revision_from_blueprint(
+    exam: Exam,
+    blueprint: AssessmentBlueprint,
+    *,
+    created_by=None,
+    seed: int | None = None,
+) -> AssessmentRevision:
+    """Assemble a DRAFT AssessmentRevision by selecting PUBLISHED questions matching blueprint rules."""
+    if not blueprint.is_active:
+        raise BlueprintGenerationError('Blueprint tidak aktif.')
+
+    rules = list(blueprint.rules.all().order_by('id'))
+    if not rules:
+        raise BlueprintGenerationError('Blueprint belum memiliki aturan pemilihan soal.')
+
+    revision = create_draft_revision(exam, blueprint=blueprint, created_by=created_by)
+    rng = random.Random(seed)
+    used_question_ids: set[int] = set()
+    question_order = 1
+
+    for rule in rules:
+        qs = (
+            QuestionVersion.objects
+            .filter(workflow_status=QuestionVersion.WorkflowStatus.PUBLISHED)
+            .exclude(question_id__in=used_question_ids)
+            .prefetch_related('options')
+            .order_by('question_id', '-version_number')
+        )
+        if rule.subject_id:
+            qs = qs.filter(subject_id=rule.subject_id)
+        if rule.topic_id:
+            qs = qs.filter(topic_id=rule.topic_id)
+        if rule.competency_id:
+            qs = qs.filter(competencies__id=rule.competency_id)
+        if rule.cognitive_level_id:
+            qs = qs.filter(cognitive_level_id=rule.cognitive_level_id)
+        if rule.difficulty_code:
+            qs = qs.filter(difficulty=rule.difficulty_code)
+        if rule.question_type:
+            qs = qs.filter(question_type=rule.question_type)
+
+        # Deduplicate to latest published version per Question
+        latest_per_question = []
+        seen_q = set()
+        for qv in qs:
+            if qv.question_id not in seen_q:
+                seen_q.add(qv.question_id)
+                latest_per_question.append(qv)
+
+        if len(latest_per_question) < rule.quantity:
+            raise BlueprintGenerationError(
+                f'Rule #{rule.pk} membutuhkan {rule.quantity} soal PUBLISHED, '
+                f'tetapi hanya tersedia {len(latest_per_question)}.'
+            )
+
+        if rule.selection_strategy == BlueprintRule.SelectionStrategy.RANDOM:
+            selected = rng.sample(latest_per_question, rule.quantity)
+        else:
+            selected = latest_per_question[:rule.quantity]
+
+        for version in selected:
+            options = _validate_question_version_for_publish(version)
+            item_snapshot = AssessmentItemSnapshot.objects.create(
+                revision=revision,
+                question_version=version,
+                question_order=question_order,
+                weight=rule.weight,
+                scoring_rule=_default_scoring_rule(version.question_type),
+                question_type_snapshot=version.question_type,
+                question_text_snapshot=version.question_text,
+                explanation_snapshot=version.explanation,
+            )
+            AssessmentOptionSnapshot.objects.bulk_create([
+                AssessmentOptionSnapshot(
+                    item=item_snapshot,
+                    source_option=option,
+                    option_text_snapshot=option.option_text,
+                    option_order=option.order,
+                    is_correct_snapshot=option.is_correct,
+                )
+                for option in options
+            ])
+            used_question_ids.add(version.question_id)
+            question_order += 1
+
+    return revision

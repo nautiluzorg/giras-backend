@@ -244,6 +244,64 @@ class WorkflowCommentInputSerializer(serializers.Serializer):
     comment = serializers.CharField(required=False, allow_blank=True, default='')
 
 
+class QuestionOptionInputSerializer(serializers.Serializer):
+    option_text = serializers.CharField()
+    is_correct = serializers.BooleanField(default=False)
+
+
+class QuestionManualCreateSerializer(serializers.Serializer):
+    question_text = serializers.CharField()
+    question_type = serializers.ChoiceField(
+        choices=Question.QuestionType.choices,
+        default=Question.QuestionType.SINGLE_CHOICE,
+    )
+    difficulty = serializers.ChoiceField(
+        choices=Question.Difficulty.choices,
+        required=False,
+        allow_blank=True,
+        default='',
+    )
+    language = serializers.CharField(max_length=10, required=False, default='id')
+    explanation = serializers.CharField(required=False, allow_blank=True, default='')
+    revision_reason = serializers.CharField(required=False, allow_blank=True, default='')
+    options = QuestionOptionInputSerializer(many=True, required=False, default=list)
+    category_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    subject_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    topic_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    subtopic_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    cognitive_level_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    knowledge_dimension_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    question_bank_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+
+
+class QuestionVersionUpdateSerializer(serializers.Serializer):
+    question_text = serializers.CharField(required=False)
+    question_type = serializers.ChoiceField(
+        choices=Question.QuestionType.choices,
+        required=False,
+    )
+    difficulty = serializers.ChoiceField(
+        choices=Question.Difficulty.choices,
+        required=False,
+        allow_blank=True,
+    )
+    language = serializers.CharField(max_length=10, required=False)
+    explanation = serializers.CharField(required=False, allow_blank=True)
+    revision_reason = serializers.CharField(required=False, allow_blank=True)
+    options = QuestionOptionInputSerializer(many=True, required=False)
+    category_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    subject_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    topic_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    subtopic_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    cognitive_level_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    knowledge_dimension_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+
+
+class CreateNewQuestionVersionInputSerializer(serializers.Serializer):
+    source_version_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    revision_reason = serializers.CharField(required=False, allow_blank=True, default='')
+
+
 class QuestionReviewInputSerializer(serializers.Serializer):
     decision = serializers.ChoiceField(choices=QuestionReview.Decision.choices)
     comments = serializers.CharField(required=False, allow_blank=True, default='')
