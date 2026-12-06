@@ -8,201 +8,176 @@ Root project: `/home/androidlinux/PROJECT GIRAS/giras-backend`
 
 ## Ringkasan project
 
-GIRAS Backend adalah backend platform online assessment digital berbasis Django dan Django REST Framework.
+GIRAS Backend adalah backend platform online assessment digital berbasis Django 6.1 dan Django REST Framework.
 
 Domain utama:
 
-- `questions`: bank soal, metadata, versi soal, review manual, audit, dan AI-generated question workflow (Google AI Studio / Gemini).
-- `exams`: exam, blueprint, aturan pemilihan soal, revision, service publish snapshot, dan immutable assessment snapshot.
-- `attempts`: pengerjaan peserta, deadline/expiration, response, objective scoring, dan analisis statistik CTT.
+- `config`: JWT auth, RBAC (4 role), throttling, OpenAPI/Swagger (`drf-spectacular`), pluggable background task runner, production security hardening, structured logging, dan health check (`/api/health/`).
+- `questions`: bank soal, metadata, authoring & versioning manual, review manual, audit, dan AI-generated question workflow (Google AI Studio / Gemini).
+- `exams`: exam CRUD, blueprint & generator draft revision otomatis, publish revision service, dan immutable assessment snapshot dengan model/admin immutability guard.
+- `attempts`: pengerjaan peserta (single choice, multiple choice, essay/non-objective), deadline/expiration, manual grading, objective & partial scoring, dan API analisis statistik CTT (KR-20 & Cronbach's Alpha).
 
-Arsitektur yang dipilih adalah modular monolith Django. Belum diarahkan ke microservices.
+Arsitektur yang dipilih adalah modular monolith Django.
 
 ## Struktur project saat ini
 
 ```text
+.github/workflows/
+  ci.yml                GitHub Actions CI (ruff, check, migrations, OpenAPI, tests di MySQL)
+
 config/
-  settings.py       Konfigurasi Django, MySQL, CORS, dan Gemini via python-dotenv (.env)
-  urls.py           Routing utama API dan admin
+  settings.py           Konfigurasi Django, MySQL, CORS, JWT, DRF, Swagger, security & logging via python-dotenv
+  urls.py               Routing utama API, OpenAPI/Swagger, auth, health check, dan admin
+  auth_views.py         JWT obtain/refresh (throttled) & /api/auth/me/
+  permissions.py        RBAC groups (Participant, Author, Reviewer, Admin) & attempt ownership check
+  throttles.py          LoginRateThrottle & AIGenerationRateThrottle
+  tasks.py              Pluggable async background task dispatcher (sync / thread)
+  health_views.py       GET /api/health/ (DB connectivity check)
   asgi.py
   wsgi.py
 
 questions/
-  models.py         Bank soal, metadata, versioning, review, audit, AI generation
-  serializers.py    Serializer snapshot delivery, AI generation, dan review workflow
-  views.py          Endpoint snapshot soal exam, AI generation, dan review workflow
+  models.py             Bank soal, metadata, versioning (SSoT via QuestionVersion + sync_from_version), review, audit, AI runs
+  serializers.py        Snapshot delivery, authoring CRUD, AI generation, dan review workflow
+  views.py
   urls.py
   admin.py
   services/
-    __init__.py
-    ai_generation.py        Validasi, normalisasi, dan import idempotent kandidat AI ke DRAFT
-    review.py               State machine review manual, status history, dan audit log
+    ai_generation.py    Validasi ketat (boolean, duplikat opsi, TRUE_FALSE), normalisasi, dan import idempotent DRAFT
+    authoring.py        Create manual question, edit DRAFT/REVISION_REQUIRED, dan branch versi baru (v2+)
+    review.py           State machine review manual, status history, audit log, dan SSoT sync saat publish
     providers/
-      __init__.py
-      prompts.py            System prompt berversi (question-generation-v1) & builder prompt
-      google_ai_studio.py   Adapter Google Gemini API dengan Pydantic structured output
+      prompts.py        System prompt berversi (question-generation-v1)
+      google_ai_studio.py Adapter Google Gemini API (sync 201 & async 202) dengan Pydantic structured output
   migrations/
   tests.py
 
 exams/
-  models.py         Exam, blueprint, revision, immutable item/option snapshot (+ immutability guard)
-  services.py       publish_assessment_revision & get_active_revision
+  models.py             Exam, blueprint, revision, immutable snapshot (+ model immutability guard)
+  services.py           publish_assessment_revision, get_active_revision, create_draft_revision_from_blueprint
   serializers.py
-  views.py          Exam list/detail (filter is_active=True) & publish revision
+  views.py              Exam CRUD, revision list/create (manual/blueprint), dan publish revision
   urls.py
   admin.py
+  management/commands/
+    setup_roles.py      Management command untuk inisialisasi group RBAC default
   migrations/
   tests.py
 
 attempts/
-  models.py         Attempt (+ expires_at & index), response, score, CTT analysis
-  services.py       Start/expire/save/submit attempt, objective scoring, dan CTT analysis
+  models.py             Attempt (+ expires_at & index), AttemptResponse (+ selected_options & manual grading audit), AttemptScore, CTT models
+  services.py           Start/expire/save/submit attempt, multi-choice & manual grading, scoring, dan CTT (KR-20 & Cronbach's Alpha)
   serializers.py
-  views.py          Alur peserta end-to-end berbasis snapshot
+  views.py              Alur peserta end-to-end, manual grading, dan API CTT analysis (sync 201 & async 202)
   urls.py
   admin.py
   migrations/
   tests.py
 
-.env                Konfigurasi lokal (di-ignore git)
-.env.example        Template environment variable (terlacak git)
-manage.py
+.env                    Konfigurasi lokal (di-ignore git)
+.env.example            Template environment variable (terlacak git)
+pyproject.toml          Konfigurasi linter ruff
 requirements.txt
+manage.py
 PROJECT_CONTEXT.md
 ```
 
-## Alur domain yang sudah berjalan end-to-end
+## Autentikasi & RBAC
+
+- **Autentikasi**: JWT Bearer Token (`POST /api/auth/token/`, `POST /api/auth/token/refresh/`, `GET /api/auth/me/`).
+- **4 Role RBAC** (inisialisasi via `myvenv/bin/python manage.py setup_roles`):
+  - `Participant`: melihat exam aktif dan mengerjakan/melihat `Attempt` miliknya sendiri (akses attempt peserta lain → `403 Forbidden`; akses preview `/api/exams/<id>/questions/` → `403 Forbidden`).
+  - `Author`: authoring soal manual, edit `DRAFT`/`REVISION_REQUIRED`, branch versi baru, AI generation (throttled), submit review, dan akses baca internal.
+  - `Reviewer`: review soal (rubrik skor 1–5), approve/reject, publish/retire soal, manual grading jawaban peserta, dan akses baca internal.
+  - `Admin` / `is_superuser`: akses penuh termasuk CRUD exam, buat/publish `AssessmentRevision`, dan memicu `AssessmentAnalysisRun` (CTT).
+
+## Daftar lengkap API saat ini
+
+### Health, Docs & Auth
 
 ```text
-Team mengisi form generate soal (POST /api/questions/ai-generation/)
-    ↓
-Backend membuat AIGenerationRun (RUNNING) + gabungkan system prompt v1 & input form
-    ↓
-Google Gemini API dipanggil dari backend (structured JSON via Pydantic)
-    ↓
-Response disimpan → dipecah ke AIGenerationCandidate → divalidasi
-    ↓
-Kandidat valid diimport idempotent menjadi Question + QuestionVersion (DRAFT) + audit/history
-    ↓
-Review manual (submit-review → reviews [COMMENTED/REVISION_REQUIRED/APPROVED/REJECTED] → publish)
-    ↓
-QuestionVersion PUBLISHED (tetap di bank soal)
-    ↓
-Publish AssessmentRevision (POST /api/exams/revisions/<id>/publish/)
-    ↓
-Salinan immutable dibuat di AssessmentItemSnapshot + AssessmentOptionSnapshot
-(revision PUBLISHED sebelumnya otomatis menjadi RETIRED)
-    ↓
-Peserta Start Attempt → Get Snapshot Questions → Save Answers → Submit → Score → Get Result
-    ↓
-Analisis statistik CTT (ItemStatistic, DistractorStatistic, ReliabilityStatistic KR-20)
+GET  /api/health/                           (AllowAny - cek konektivitas database)
+GET  /api/schema/                           (OpenAPI 3 schema)
+GET  /api/docs/                             (Swagger UI)
+GET  /api/redoc/                            (ReDoc UI)
+POST /api/auth/token/                       (JWT login, throttled)
+POST /api/auth/token/refresh/               (JWT refresh, throttled)
+GET  /api/auth/me/                          (Profil user + daftar role)
 ```
 
-Snapshot berarti salinan resmi soal saat revision dipublish. Perubahan pada soal asli tidak mengubah histori peserta, dan snapshot pada revision `PUBLISHED`/`RETIRED` diproteksi oleh model guard (`ValidationError`) serta Django Admin.
-
-## Konfigurasi environment
-
-Project menggunakan `python-dotenv` yang memuat file `.env` dari root project di `config/settings.py`:
-
-- `DJANGO_SECRET_KEY` (wajib)
-- `DJANGO_DEBUG`
-- `DJANGO_ALLOWED_HOSTS`
-- `DB_ENGINE`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`
-- `CORS_ALLOWED_ORIGINS`
-- `GEMINI_API_KEY` (diisi di `.env` untuk memanggil Gemini API secara live; tidak pernah diterima dari client)
-- `GEMINI_MODEL` (default: `gemini-2.5-flash`)
-
-Template aman tersedia di `.env.example`.
-
-## API yang tersedia saat ini
-
-### Exams
+### Exams & Revisions
 
 ```text
-GET  /api/exams/
-GET  /api/exams/<id>/
-POST /api/exams/revisions/<revision_id>/publish/
-GET  /api/exams/<exam_id>/questions/          (berbasis snapshot aktif, tanpa kunci jawaban)
+GET  /api/exams/                            (IsAuthenticated - active exams)
+POST /api/exams/                            (IsAdminRole)
+GET  /api/exams/<id>/                       (IsAuthenticated - active exam)
+PATCH/PUT /api/exams/<id>/                  (IsAdminRole)
+GET  /api/exams/<exam_id>/revisions/        (IsInternalStaff)
+POST /api/exams/<exam_id>/revisions/        (IsAdminRole - draft manual atau dari blueprint_id)
+POST /api/exams/revisions/<id>/publish/     (IsAdminRole - freeze snapshot & retire revision lama)
+GET  /api/exams/<exam_id>/questions/        (IsInternalStaff - preview snapshot tanpa kunci jawaban)
 ```
 
-### Attempts (Alur Peserta)
+### Questions (Authoring, AI Generation & Review Workflow)
 
 ```text
-POST     /api/attempts/exams/<exam_id>/start/       (409 jika belum ada revision published, set expires_at)
-GET      /api/attempts/<attempt_id>/                (termasuk expires_at & remaining_seconds)
-GET      /api/attempts/<attempt_id>/questions/      (snapshot + saved_response, tanpa kunci jawaban)
-POST/PUT /api/attempts/<attempt_id>/responses/      (validasi item, opsi, status, dan deadline)
-POST     /api/attempts/<attempt_id>/submit/         (atomic submit/expire + objective scoring)
-GET      /api/attempts/<attempt_id>/result/         (hasil & pembahasan setelah SUBMITTED/EXPIRED)
+POST /api/questions/                                (IsAuthorOrAdmin - buat soal manual v1 DRAFT)
+POST /api/questions/<question_id>/versions/         (IsAuthorOrAdmin - branch versi baru v2+ DRAFT)
+GET  /api/questions/versions/                       (IsInternalStaff - list & filter)
+GET  /api/questions/versions/<version_id>/          (IsInternalStaff - detail + options/reviews/history)
+PATCH/PUT /api/questions/versions/<version_id>/     (IsAuthorOrAdmin - edit khusus DRAFT/REVISION_REQUIRED)
+POST /api/questions/versions/<version_id>/submit-review/  (IsAuthorOrAdmin)
+POST /api/questions/versions/<version_id>/reviews/        (IsReviewerOrAdmin)
+POST /api/questions/versions/<version_id>/publish/        (IsReviewerOrAdmin)
+POST /api/questions/versions/<version_id>/retire/         (IsReviewerOrAdmin)
+POST /api/questions/ai-generation/                  (IsAuthorOrAdmin, throttled; 201 sync / 202 async)
+GET  /api/questions/ai-generation/<run_id>/         (IsInternalStaff - polling hasil & kandidat)
 ```
 
-### Questions (AI Generation & Review Workflow)
+### Attempts, Manual Grading & CTT Analysis
 
 ```text
-POST /api/questions/ai-generation/
-GET  /api/questions/ai-generation/<run_id>/
-GET  /api/questions/versions/                       (filter: workflow_status, is_ai_generated, subject_id, topic_id, difficulty, question_type)
-GET  /api/questions/versions/<version_id>/
-POST /api/questions/versions/<version_id>/submit-review/
-POST /api/questions/versions/<version_id>/reviews/
-POST /api/questions/versions/<version_id>/publish/
-POST /api/questions/versions/<version_id>/retire/
+POST     /api/attempts/exams/<exam_id>/start/                  (IsParticipantOrAdmin - 409 jika belum published)
+GET      /api/attempts/<attempt_id>/                           (Owner / Admin)
+GET      /api/attempts/<attempt_id>/questions/                 (Owner / Admin - snapshot + saved_response)
+POST/PUT /api/attempts/<attempt_id>/responses/                 (Owner / Admin - single/multi option & text)
+POST     /api/attempts/<attempt_id>/submit/                    (Owner / Admin - atomic submit/expire + scoring)
+GET      /api/attempts/<attempt_id>/result/                    (Owner / Admin - setelah SUBMITTED/EXPIRED)
+POST     /api/attempts/<attempt_id>/responses/<resp_id>/grade/ (IsReviewerOrAdmin - manual grading + rescore)
+POST     /api/attempts/revisions/<revision_id>/analysis-runs/  (IsAdminRole - 201 sync / 202 async CTT)
+GET      /api/attempts/analysis-runs/<run_id>/                 (IsInternalStaff - laporan CTT)
 ```
 
-## Migration dan testing terakhir
-
-Migration terbaru yang sudah diterapkan ke database development:
-
-- `questions.0005_aigenerationrun_aigenerationcandidate`
-- `exams.0004_assessmentitemsnapshot_question_type_snapshot_and_more`
-- `attempts.0004_attempt_expires_at_alter_attempt_participant_id_and_more`
-
-Status terakhir:
+## Status verifikasi terakhir
 
 ```text
-manage.py check                       OK (0 issues)
-manage.py makemigrations --check      No changes detected
-manage.py test --noinput              23 tests passed
+ruff check .                                  All checks passed (0 errors)
+manage.py check                               OK (0 issues)
+manage.py makemigrations --check --dry-run    No changes detected
+manage.py spectacular --validate              0 errors, 0 warnings
+manage.py test --noinput                      32 tests passed (termasuk concurrency TransactionTestCase)
 ```
 
-Command verifikasi:
+Command verifikasi lengkap:
 
 ```bash
 cd "/home/androidlinux/PROJECT GIRAS/giras-backend"
+myvenv/bin/ruff check .
 myvenv/bin/python manage.py check
 myvenv/bin/python manage.py makemigrations --check --dry-run
+myvenv/bin/python manage.py spectacular --validate --file /dev/null
 myvenv/bin/python manage.py test --noinput --verbosity=2
 ```
 
-## Keputusan arsitektur yang tetap dijaga
+Menjalankan production WSGI server (contoh):
 
-- AI hanya menghasilkan kandidat soal berstatus `DRAFT`; tidak boleh langsung `PUBLISHED`.
-- Semua soal wajib melewati review manual (`DRAFT` → `PENDING_REVIEW` → `APPROVED` → `PUBLISHED`).
-- `GEMINI_API_KEY` hanya dibaca dari environment backend; endpoint menolak `api_key` dari client.
-- Soal peserta selalu diambil dari immutable snapshot revision, bukan dari `Question` legacy.
-- Perubahan soal untuk ujian baru harus dibuat melalui `AssessmentRevision` baru.
+```bash
+myvenv/bin/gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3
+```
 
-## Pekerjaan berikutnya yang direkomendasikan (Tahap 3)
+## Catatan operasional sebelum deploy production
 
-### 1. Authentication (JWT) & Authorization (RBAC)
-- Pasang JWT auth dan pembagian role minimal: `Participant`, `Author`, `Reviewer`, `Admin`.
-- Batasi endpoint AI generation, review workflow, dan publish revision hanya untuk role internal (`Author`/`Reviewer`/`Admin`).
-- Pastikan peserta hanya bisa mengakses `Attempt` miliknya sendiri (dan pertimbangkan migrasi `Attempt.participant_id` ke FK `AUTH_USER_MODEL` jika peserta memakai user table Django).
-- Hapus fallback `reviewer_id` dari body request di `ReviewQuestionVersionAPIView` setelah autentikasi aktif.
-
-### 2. Dokumentasi API & Standar DRF
-- Tambahkan konfigurasi `REST_FRAMEWORK` (pagination default, throttling untuk AI generation, filter backend).
-- Pasang `drf-spectacular` untuk dokumentasi OpenAPI / Swagger guna mempermudah integrasi dengan frontend (`localhost:5173`).
-
-### 3. Penyempurnaan Authoring, Scoring & Skala
-- Tambah endpoint CRUD/edit untuk `QuestionVersion` berstatus `DRAFT` / `REVISION_REQUIRED` (serta pembuatan versi baru v2 dari soal `PUBLISHED`).
-- Kurangi duplikasi metadata antara `Question` dan `QuestionVersion` dengan mempertegas `QuestionVersion` sebagai *Single Source of Truth*.
-- Dukung `MULTIPLE_CHOICE` (multi-option response) serta rubrik / manual grading untuk `SHORT_ANSWER`, `ESSAY`, `NUMERICAL`, dan `MATCHING`.
-- Tambah endpoint untuk membuat `AssessmentRevision` DRAFT dari `AssessmentBlueprint` & `BlueprintRule` serta endpoint untuk memicu & melihat hasil `AssessmentAnalysisRun` (CTT).
-- Pertimbangkan pemrosesan async (Celery / Huey / Django-Q2) untuk batch AI generation berukuran besar agar tidak terkena timeout HTTP.
-
-## Hal yang masih perlu diperhatikan
-
-- Password MySQL lama sempat masuk ke commit awal (`origin/main`); pastikan password database dirotasi untuk environment bersama/production.
-- API saat ini belum memiliki authentication/authorization dan hanya aman untuk local development.
-- Test konkurensi (double submit/start paralel) dan load test belum ditambahkan.
+- Rotasi password MySQL lama yang sempat ada di commit awal (`origin/main`) sebelum deploy ke server publik/staging.
+- Isi `DJANGO_DEBUG=False`, `DJANGO_SECRET_KEY` kuat, `DJANGO_ALLOWED_HOSTS` domain produksi, dan `GEMINI_API_KEY` di environment server.
+- Jalankan `python manage.py migrate` dan `python manage.py setup_roles` pada environment baru.
+- Jika volume batch AI/CTT sangat tinggi pada multi-worker production, ganti implementasi di `config/tasks.py` dengan broker task queue eksternal (mis. Celery + Redis) tanpa perlu mengubah kontrak endpoint (`202 Accepted` + polling `GET`).
