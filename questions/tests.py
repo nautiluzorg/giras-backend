@@ -1,4 +1,8 @@
-from django.test import TestCase
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from exams.models import AssessmentRevision, Exam
@@ -14,8 +18,12 @@ from .models import (
     KnowledgeDimension,
     LearningObjective,
     Question,
+    QuestionAuditLog,
     QuestionBank,
     QuestionBankItem,
+    QuestionReview,
+    QuestionSource,
+    QuestionStatusHistory,
     QuestionVersion,
     QuestionVersionOption,
     Subject,
@@ -26,6 +34,17 @@ from .services.ai_generation import (
     import_candidate_as_draft,
     validate_generation_candidate,
 )
+from .services.providers import (
+    AIProviderConfigurationError,
+    AIProviderError,
+    GeneratedOptionSchema,
+    GeneratedQuestionBatchSchema,
+    GeneratedQuestionSchema,
+    run_google_ai_generation,
+)
+
+
+User = get_user_model()
 
 
 class QuestionMetadataTests(TestCase):
@@ -247,3 +266,348 @@ class ExamSnapshotQuestionDeliveryTests(TestCase):
         for option in item['options']:
             self.assertNotIn('is_correct', option)
             self.assertNotIn('is_correct_snapshot', option)
+
+
+class _FakeGeminiModels:
+    def __init__(self, response=None, error=None):
+        self._response = response
+        self._error = error
+        self.calls = []
+
+    def generate_content(self, **kwargs):
+        self.calls.append(kwargs)
+        if self._error is not None:
+            raise self._error
+        return self._response
+
+
+class _FakeGeminiClient:
+    def __init__(self, response=None, error=None):
+        self.models = _FakeGeminiModels(response=response, error=error)
+
+
+class AIGenerationProviderAndReviewWorkflowTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.reviewer = User.objects.create_user(
+            username='reviewer1',
+            password='password123',
+        )
+        self.subject = Subject.objects.create(code='MAT-AI', name='Matematika')
+        self.topic = Topic.objects.create(
+            subject=self.subject,
+            code='ALG-AI',
+            name='Aljabar Linear',
+        )
+        self.bank = QuestionBank.objects.create(
+            code='BANK-AI',
+            name='Bank Soal AI',
+        )
+
+    def test_validation_rejects_string_boolean_duplicate_options_and_bad_true_false(self):
+        run = AIGenerationRun.objects.create(
+            provider=AIGenerationRun.Provider.GOOGLE_AI_STUDIO,
+            model_name='gemini-test',
+        )
+
+        # String "false" must NOT coerce to True
+        c_str_bool = AIGenerationCandidate.objects.create(
+            generation_run=run,
+            candidate_number=1,
+            raw_payload={
+                'question_text': 'Tes boolean string',
+                'question_type': 'SINGLE_CHOICE',
+                'options': [
+                    {'option_text': 'A', 'is_correct': 'false'},
+                    {'option_text': 'B', 'is_correct': True},
+                ],
+            },
+        )
+        validate_generation_candidate(c_str_bool)
+        self.assertEqual(c_str_bool.status, AIGenerationCandidate.Status.REJECTED)
+
+        # Duplicate option texts must be rejected
+        c_dup = AIGenerationCandidate.objects.create(
+            generation_run=run,
+            candidate_number=2,
+            raw_payload={
+                'question_text': 'Tes duplikat opsi',
+                'question_type': 'SINGLE_CHOICE',
+                'options': [
+                    {'option_text': '4', 'is_correct': True},
+                    {'option_text': ' 4 ', 'is_correct': False},
+                ],
+            },
+        )
+        validate_generation_candidate(c_dup)
+        self.assertEqual(c_dup.status, AIGenerationCandidate.Status.REJECTED)
+
+        # TRUE_FALSE with 3 options must be rejected
+        c_tf = AIGenerationCandidate.objects.create(
+            generation_run=run,
+            candidate_number=3,
+            raw_payload={
+                'question_text': 'Bumi itu bulat.',
+                'question_type': 'TRUE_FALSE',
+                'options': [
+                    {'option_text': 'Benar', 'is_correct': True},
+                    {'option_text': 'Salah', 'is_correct': False},
+                    {'option_text': 'Ragu', 'is_correct': False},
+                ],
+            },
+        )
+        validate_generation_candidate(c_tf)
+        self.assertEqual(c_tf.status, AIGenerationCandidate.Status.REJECTED)
+
+    @override_settings(GEMINI_API_KEY='')
+    def test_missing_api_key_raises_configuration_error_and_returns_503(self):
+        with patch.dict('os.environ', {'GEMINI_API_KEY': ''}):
+            with self.assertRaises(AIProviderConfigurationError):
+                run_google_ai_generation({'subject': 'Matematika', 'topic': 'Aljabar'})
+
+            res = self.client.post(
+                '/api/questions/ai-generation/',
+                data={
+                    'subject': 'Matematika',
+                    'topic': 'Aljabar',
+                    'quantity': 2,
+                },
+                format='json',
+            )
+            self.assertEqual(res.status_code, 503)
+
+    def test_ai_generation_endpoint_rejects_client_api_key(self):
+        res = self.client.post(
+            '/api/questions/ai-generation/',
+            data={
+                'api_key': 'secret-from-client',
+                'subject': 'Matematika',
+                'topic': 'Aljabar',
+            },
+            format='json',
+        )
+        self.assertEqual(res.status_code, 400)
+
+    def test_google_ai_provider_imports_valid_drafts_with_metadata_and_records_failures(self):
+        batch = GeneratedQuestionBatchSchema(
+            questions=[
+                GeneratedQuestionSchema(
+                    question_text='Jika 2x = 10, berapakah nilai x?',
+                    question_type='SINGLE_CHOICE',
+                    difficulty='EASY',
+                    language='id',
+                    explanation='10 dibagi 2 sama dengan 5.',
+                    options=[
+                        GeneratedOptionSchema(option_text='4', is_correct=False),
+                        GeneratedOptionSchema(option_text='5', is_correct=True),
+                        GeneratedOptionSchema(option_text='6', is_correct=False),
+                        GeneratedOptionSchema(option_text='8', is_correct=False),
+                    ],
+                ),
+                GeneratedQuestionSchema(
+                    question_text='Soal cacat tanpa kunci benar',
+                    question_type='SINGLE_CHOICE',
+                    difficulty='EASY',
+                    language='id',
+                    explanation='',
+                    options=[
+                        GeneratedOptionSchema(option_text='A', is_correct=False),
+                        GeneratedOptionSchema(option_text='B', is_correct=False),
+                    ],
+                ),
+            ],
+        )
+        fake_response = SimpleNamespace(parsed=batch, text=batch.model_dump_json(), response_id='req-123')
+        fake_client = _FakeGeminiClient(response=fake_response)
+
+        run = run_google_ai_generation(
+            {
+                'subject': 'Matematika',
+                'topic': 'Aljabar Linear',
+                'quantity': 2,
+                'question_type': 'SINGLE_CHOICE',
+                'difficulty': 'EASY',
+                'language': 'id',
+                'subject_id': self.subject.id,
+                'topic_id': self.topic.id,
+                'question_bank_id': self.bank.id,
+            },
+            created_by=self.reviewer,
+            client=fake_client,
+        )
+
+        self.assertEqual(run.status, AIGenerationRun.Status.COMPLETED)
+        self.assertEqual(run.provider_request_id, 'req-123')
+        self.assertEqual(run.candidate_count, 2)
+        self.assertEqual(len(fake_client.models.calls), 1)
+
+        c1 = run.candidates.get(candidate_number=1)
+        c2 = run.candidates.get(candidate_number=2)
+        self.assertEqual(c1.status, AIGenerationCandidate.Status.IMPORTED)
+        self.assertEqual(c2.status, AIGenerationCandidate.Status.REJECTED)
+        self.assertIsNotNone(c1.question_version)
+
+        version = c1.question_version
+        self.assertEqual(version.workflow_status, QuestionVersion.WorkflowStatus.DRAFT)
+        self.assertEqual(version.subject_id, self.subject.id)
+        self.assertEqual(version.topic_id, self.topic.id)
+        self.assertEqual(version.source.source_type, QuestionSource.SourceType.AI_GENERATED)
+        self.assertTrue(QuestionBankItem.objects.filter(bank=self.bank, question=version.question).exists())
+        self.assertTrue(QuestionStatusHistory.objects.filter(version=version, to_status='DRAFT').exists())
+        self.assertTrue(
+            QuestionAuditLog.objects.filter(version=version, action=QuestionAuditLog.Action.IMPORTED).exists()
+        )
+
+        # Provider error persists FAILED run status
+        failing_client = _FakeGeminiClient(error=RuntimeError('Quota exceeded'))
+        with self.assertRaises(AIProviderError):
+            run_google_ai_generation(
+                {'subject': 'Matematika', 'topic': 'Aljabar', 'quantity': 1},
+                client=failing_client,
+            )
+        failed_run = AIGenerationRun.objects.filter(status=AIGenerationRun.Status.FAILED).first()
+        self.assertIsNotNone(failed_run)
+        self.assertIn('Quota exceeded', failed_run.error_message)
+
+    def test_end_to_end_ai_generate_review_publish_snapshot_and_participant_attempt(self):
+        batch = GeneratedQuestionBatchSchema(
+            questions=[
+                GeneratedQuestionSchema(
+                    question_text='Berapakah hasil 7 + 8?',
+                    question_type='SINGLE_CHOICE',
+                    difficulty='EASY',
+                    language='id',
+                    explanation='7 + 8 = 15.',
+                    options=[
+                        GeneratedOptionSchema(option_text='14', is_correct=False),
+                        GeneratedOptionSchema(option_text='15', is_correct=True),
+                        GeneratedOptionSchema(option_text='16', is_correct=False),
+                        GeneratedOptionSchema(option_text='17', is_correct=False),
+                    ],
+                ),
+            ],
+        )
+        fake_response = SimpleNamespace(parsed=batch, text=batch.model_dump_json(), response_id='req-e2e')
+        fake_client = _FakeGeminiClient(response=fake_response)
+
+        with patch(
+            'questions.services.providers.google_ai_studio._build_default_client',
+            return_value=fake_client,
+        ), override_settings(GEMINI_API_KEY='test-key'):
+            gen_res = self.client.post(
+                '/api/questions/ai-generation/',
+                data={
+                    'subject': 'Matematika',
+                    'topic': 'Aritmatika',
+                    'quantity': 1,
+                    'difficulty': 'EASY',
+                    'question_type': 'SINGLE_CHOICE',
+                    'language': 'id',
+                    'subject_id': self.subject.id,
+                },
+                format='json',
+            )
+
+        self.assertEqual(gen_res.status_code, 201)
+        run_id = gen_res.data['id']
+        version_id = gen_res.data['candidates'][0]['question_version']
+        self.assertIsNotNone(version_id)
+
+        # Inspect run via GET detail endpoint
+        run_detail = self.client.get(f'/api/questions/ai-generation/{run_id}/')
+        self.assertEqual(run_detail.status_code, 200)
+        self.assertEqual(run_detail.data['status'], AIGenerationRun.Status.COMPLETED)
+
+        # Filter versions list
+        list_res = self.client.get('/api/questions/versions/?workflow_status=DRAFT&is_ai_generated=true')
+        self.assertEqual(list_res.status_code, 200)
+        self.assertIn(version_id, [row['id'] for row in list_res.data])
+
+        # Cannot publish DRAFT directly without review approval
+        direct_pub = self.client.post(f'/api/questions/versions/{version_id}/publish/', format='json')
+        self.assertEqual(direct_pub.status_code, 409)
+
+        # Submit for review -> REVISION_REQUIRED -> Submit again -> APPROVED -> PUBLISHED
+        sub1 = self.client.post(
+            f'/api/questions/versions/{version_id}/submit-review/',
+            data={'comment': 'Mohon dicek'},
+            format='json',
+        )
+        self.assertEqual(sub1.status_code, 200)
+        self.assertEqual(sub1.data['workflow_status'], QuestionVersion.WorkflowStatus.PENDING_REVIEW)
+
+        rev_req = self.client.post(
+            f'/api/questions/versions/{version_id}/reviews/',
+            data={
+                'reviewer_id': self.reviewer.id,
+                'decision': QuestionReview.Decision.REVISION_REQUIRED,
+                'comments': 'Cek ulang distraktor',
+                'content_accuracy_score': 4,
+            },
+            format='json',
+        )
+        self.assertEqual(rev_req.status_code, 201)
+        self.assertEqual(
+            rev_req.data['version']['workflow_status'],
+            QuestionVersion.WorkflowStatus.REVISION_REQUIRED,
+        )
+
+        sub2 = self.client.post(f'/api/questions/versions/{version_id}/submit-review/', format='json')
+        self.assertEqual(sub2.status_code, 200)
+
+        approve_res = self.client.post(
+            f'/api/questions/versions/{version_id}/reviews/',
+            data={
+                'reviewer_id': self.reviewer.id,
+                'decision': QuestionReview.Decision.APPROVED,
+                'comments': 'Sudah valid',
+                'content_accuracy_score': 5,
+                'answer_key_accuracy_score': 5,
+                'reference_verified': True,
+            },
+            format='json',
+        )
+        self.assertEqual(approve_res.status_code, 201)
+        self.assertEqual(
+            approve_res.data['version']['workflow_status'],
+            QuestionVersion.WorkflowStatus.APPROVED,
+        )
+
+        pub_q = self.client.post(f'/api/questions/versions/{version_id}/publish/', format='json')
+        self.assertEqual(pub_q.status_code, 200)
+        self.assertEqual(pub_q.data['workflow_status'], QuestionVersion.WorkflowStatus.PUBLISHED)
+        self.assertGreaterEqual(len(pub_q.data['status_history']), 5)
+
+        # Now publish into an Exam revision snapshot and complete a participant attempt!
+        exam = Exam.objects.create(title='Ujian AI End-to-End', duration=30)
+        revision = AssessmentRevision.objects.create(exam=exam, revision_number=1)
+        pub_rev = self.client.post(
+            f'/api/exams/revisions/{revision.id}/publish/',
+            data={'items': [{'question_version_id': version_id, 'weight': '10.000'}]},
+            format='json',
+        )
+        self.assertEqual(pub_rev.status_code, 200)
+
+        start = self.client.post(f'/api/attempts/exams/{exam.id}/start/', format='json')
+        self.assertEqual(start.status_code, 201)
+        attempt_id = start.data['id']
+
+        qs = self.client.get(f'/api/attempts/{attempt_id}/questions/')
+        self.assertEqual(qs.status_code, 200)
+        item_id = qs.data[0]['id']
+        correct_opt_id = next(opt['id'] for opt in qs.data[0]['options'] if opt['option_text'] == '15')
+
+        self.client.post(
+            f'/api/attempts/{attempt_id}/responses/',
+            data={'item_id': item_id, 'selected_option_id': correct_opt_id},
+            format='json',
+        )
+        submit = self.client.post(f'/api/attempts/{attempt_id}/submit/', format='json')
+        self.assertEqual(submit.status_code, 200)
+        self.assertEqual(submit.data['score']['total_score'], '10.000')
+        self.assertEqual(submit.data['score']['percentage'], '100.000')
+
+        # Retire question version (does not break already-published exam snapshot!)
+        retire = self.client.post(f'/api/questions/versions/{version_id}/retire/', format='json')
+        self.assertEqual(retire.status_code, 200)
+        self.assertEqual(retire.data['workflow_status'], QuestionVersion.WorkflowStatus.RETIRED)
