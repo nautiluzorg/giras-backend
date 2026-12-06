@@ -1,3 +1,5 @@
+from django.shortcuts import get_object_or_404
+
 from rest_framework.views import APIView
 from rest_framework.response import Response
 
@@ -10,14 +12,15 @@ class ExamQuestionListAPIView(APIView):
 
     def get(self, request, exam_id):
 
-        exam = Exam.objects.get(
+        exam = get_object_or_404(
+            Exam,
             id=exam_id,
             is_active=True,
         )
 
         questions = exam.questions.filter(
             is_active=True
-        ).order_by('order')
+        ).prefetch_related('options').order_by('order')
 
         serializer = QuestionSerializer(
             questions,
