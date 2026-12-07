@@ -18,6 +18,7 @@ from .models import (
     QuestionReview,
     QuestionSource,
     QuestionStatusHistory,
+    QuestionStimulus,
     QuestionVersion,
     QuestionVersionOption,
     Subject,
@@ -288,3 +289,10 @@ class QuestionSourceAdmin(admin.ModelAdmin):
 class TagAdmin(admin.ModelAdmin):
     list_display = ('name', 'slug')
     search_fields = ('name', 'slug')
+
+
+@admin.register(QuestionStimulus)
+class QuestionStimulusAdmin(admin.ModelAdmin):
+    list_display = ('id', 'title', 'source', 'created_by', 'created_at')
+    search_fields = ('title', 'content')
+    autocomplete_fields = ('source', 'created_by')

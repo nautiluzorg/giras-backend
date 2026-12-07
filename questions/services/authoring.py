@@ -10,6 +10,7 @@ from ..models import (
     QuestionBank,
     QuestionBankItem,
     QuestionStatusHistory,
+    QuestionStimulus,
     QuestionVersion,
     QuestionVersionOption,
     Subject,
@@ -94,12 +95,23 @@ def create_manual_question(
             defaults={'added_by': author},
         )
 
+    stimulus_id = payload.get('stimulus_id')
+    stimulus = None
+    if stimulus_id is not None:
+        stimulus = QuestionStimulus.objects.filter(pk=stimulus_id).first()
+        if stimulus is None:
+            raise QuestionAuthoringError(f'stimulus_id ({stimulus_id}) tidak ditemukan.')
+
     version = QuestionVersion.objects.create(
         question=question,
         version_number=1,
         workflow_status=QuestionVersion.WorkflowStatus.DRAFT,
         question_text=normalized['question_text'],
+        media_url=payload.get('media_url', '') or '',
+        stimulus=stimulus,
         explanation=normalized['explanation'],
+        expected_answer_text=payload.get('expected_answer_text', '') or '',
+        numerical_tolerance=payload.get('numerical_tolerance'),
         question_type=normalized['question_type'],
         difficulty=normalized['difficulty'],
         language=normalized['language'],
@@ -112,8 +124,10 @@ def create_manual_question(
         QuestionVersionOption(
             version=version,
             option_text=opt['option_text'],
+            media_url=opt.get('media_url', '') or '',
             order=opt['order'],
             is_correct=opt['is_correct'],
+            option_score=opt.get('option_score'),
         )
         for opt in normalized['options']
     ])

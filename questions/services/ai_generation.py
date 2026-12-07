@@ -89,9 +89,15 @@ def normalize_question_payload(payload):
 
         normalized_options.append({
             'option_text': cleaned_option_text,
+            'media_url': str(option.get('media_url', '') or '')[:500],
             'order': index,
             'is_correct': raw_is_correct,
+            'option_score': option.get('option_score'),
         })
+
+    has_weighted_options = bool(normalized_options) and all(
+        opt.get('option_score') is not None for opt in normalized_options
+    )
 
     if question_type in OBJECTIVE_TYPES:
         if len(normalized_options) < 2:
@@ -104,21 +110,22 @@ def normalize_question_payload(payload):
                 'Soal true/false harus memiliki tepat dua opsi.'
             )
 
-        correct_count = sum(
-            option['is_correct'] for option in normalized_options
-        )
-        if question_type in {
-            Question.QuestionType.SINGLE_CHOICE,
-            Question.QuestionType.TRUE_FALSE,
-        } and correct_count != 1:
-            raise AIGenerationValidationError(
-                'Single choice dan true/false harus memiliki tepat satu jawaban benar.'
+        if not has_weighted_options:
+            correct_count = sum(
+                option['is_correct'] for option in normalized_options
             )
+            if question_type in {
+                Question.QuestionType.SINGLE_CHOICE,
+                Question.QuestionType.TRUE_FALSE,
+            } and correct_count != 1:
+                raise AIGenerationValidationError(
+                    'Single choice dan true/false harus memiliki tepat satu jawaban benar.'
+                )
 
-        if question_type == Question.QuestionType.MULTIPLE_CHOICE and correct_count < 1:
-            raise AIGenerationValidationError(
-                'Multiple choice harus memiliki minimal satu jawaban benar.'
-            )
+            if question_type == Question.QuestionType.MULTIPLE_CHOICE and correct_count < 1:
+                raise AIGenerationValidationError(
+                    'Multiple choice harus memiliki minimal satu jawaban benar.'
+                )
 
     return {
         'question_text': question_text.strip(),

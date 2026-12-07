@@ -136,11 +136,77 @@ class AttemptScore(models.Model):
     total_score = models.DecimalField(max_digits=10, decimal_places=3, default=0)
     max_score = models.DecimalField(max_digits=10, decimal_places=3, default=0)
     percentage = models.DecimalField(max_digits=7, decimal_places=3, default=0)
+    is_passed = models.BooleanField(null=True, blank=True)
+    scaled_score = models.DecimalField(max_digits=10, decimal_places=3, null=True, blank=True)
     calculation_version = models.CharField(max_length=50, default='CTT-1')
     calculated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
         return f'Score for Attempt #{self.attempt_id}'
+
+
+class AttemptSectionScore(models.Model):
+    attempt = models.ForeignKey(
+        Attempt,
+        on_delete=models.PROTECT,
+        related_name='section_scores',
+    )
+    section = models.ForeignKey(
+        'exams.AssessmentSectionSnapshot',
+        on_delete=models.PROTECT,
+        related_name='attempt_scores',
+    )
+    total_score = models.DecimalField(max_digits=10, decimal_places=3, default=0)
+    max_score = models.DecimalField(max_digits=10, decimal_places=3, default=0)
+    percentage = models.DecimalField(max_digits=7, decimal_places=3, default=0)
+    passing_score = models.DecimalField(max_digits=10, decimal_places=3, null=True, blank=True)
+    is_passed = models.BooleanField(null=True, blank=True)
+    calculated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['attempt_id', 'section__section_order']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['attempt', 'section'],
+                name='uniq_attempt_section_score',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Attempt #{self.attempt_id} - {self.section.code}: {self.total_score}'
+
+
+class AttemptItemOrder(models.Model):
+    """Persists deterministic randomized item & option order per attempt."""
+
+    attempt = models.ForeignKey(
+        Attempt,
+        on_delete=models.PROTECT,
+        related_name='item_orders',
+    )
+    item = models.ForeignKey(
+        'exams.AssessmentItemSnapshot',
+        on_delete=models.PROTECT,
+        related_name='attempt_orders',
+    )
+    display_order = models.PositiveIntegerField()
+    option_order_ids = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        ordering = ['attempt_id', 'display_order']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['attempt', 'item'],
+                name='uniq_attempt_item_order_item',
+            ),
+            models.UniqueConstraint(
+                fields=['attempt', 'display_order'],
+                name='uniq_attempt_item_order_pos',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Attempt #{self.attempt_id} pos {self.display_order} -> item {self.item_id}'
 
 
 class AssessmentAnalysisRun(models.Model):

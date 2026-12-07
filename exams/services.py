@@ -12,6 +12,8 @@ from .models import (
     AssessmentItemSnapshot,
     AssessmentOptionSnapshot,
     AssessmentRevision,
+    AssessmentSectionSnapshot,
+    AssessmentStimulusSnapshot,
     BlueprintRule,
     Exam,
 )
@@ -41,14 +43,27 @@ OBJECTIVE_TYPES = {
 }
 
 
-def _default_scoring_rule(question_type: str) -> str:
-    if question_type in {
+def _has_weighted_options(options: list) -> bool:
+    return bool(options) and all(option.option_score is not None for option in options)
+
+
+def _default_scoring_rule(version: QuestionVersion, options: list, section=None) -> str:
+    if (
+        section is not None
+        and section.scoring_method == AssessmentSectionSnapshot.ScoringMethod.OPTION_SCORE
+    ) or _has_weighted_options(options):
+        return 'OPTION_SCORE'
+    if version.question_type in {
         Question.QuestionType.SINGLE_CHOICE,
         Question.QuestionType.TRUE_FALSE,
     }:
         return 'SINGLE_CORRECT'
-    if question_type == Question.QuestionType.MULTIPLE_CHOICE:
+    if version.question_type == Question.QuestionType.MULTIPLE_CHOICE:
         return 'MULTI_SELECT'
+    if version.question_type == Question.QuestionType.SHORT_ANSWER and version.expected_answer_text:
+        return 'EXACT_TEXT'
+    if version.question_type == Question.QuestionType.NUMERICAL and version.expected_answer_text:
+        return 'NUMERICAL_TOLERANCE'
     return 'MANUAL'
 
 
@@ -89,6 +104,9 @@ def _validate_question_version_for_publish(version: QuestionVersion) -> list:
                 f'QuestionVersion #{version.pk} bertipe TRUE_FALSE harus memiliki tepat 2 opsi.'
             )
 
+        if _has_weighted_options(options):
+            return options
+
         correct_count = sum(1 for option in options if option.is_correct)
         if version.question_type in {
             Question.QuestionType.SINGLE_CHOICE,
@@ -120,6 +138,7 @@ def _parse_item_specs(item_specs):
             version_id = raw_spec.pk
             weight = Decimal('1')
             scoring_rule = None
+            section_code = None
         elif isinstance(raw_spec, dict):
             qv = raw_spec.get('question_version')
             if isinstance(qv, QuestionVersion):
@@ -141,6 +160,7 @@ def _parse_item_specs(item_specs):
                     f'Bobot (weight) pada item #{index} harus lebih besar dari 0.'
                 )
             scoring_rule = raw_spec.get('scoring_rule')
+            section_code = raw_spec.get('section_code') or None
         else:
             raise AssessmentPublishError(
                 f'Format item #{index} tidak dikenali.'
@@ -156,13 +176,16 @@ def _parse_item_specs(item_specs):
             'version_id': version_id,
             'weight': weight,
             'scoring_rule': scoring_rule,
+            'section_code': section_code,
         })
 
     versions_by_id = {
         version.pk: version
         for version in QuestionVersion.objects.filter(
             pk__in=version_ids_to_fetch
-        ).prefetch_related('options')
+        )
+        .select_related('stimulus')
+        .prefetch_related('options')
     }
 
     missing_ids = [vid for vid in version_ids_to_fetch if vid not in versions_by_id]
@@ -177,14 +200,79 @@ def _parse_item_specs(item_specs):
     return parsed
 
 
+def _create_sections_for_revision(locked_revision, section_specs) -> dict[str, AssessmentSectionSnapshot]:
+    sections_by_code = {}
+    if not section_specs:
+        return sections_by_code
+
+    for order, spec in enumerate(section_specs, start=1):
+        code = str(spec.get('code', '')).strip()
+        name = str(spec.get('name', '')).strip()
+        if not code or not name:
+            raise AssessmentPublishError(
+                f'Section #{order} wajib menyertakan code dan name.'
+            )
+        if code in sections_by_code:
+            raise AssessmentPublishError(f'Section code "{code}" duplikat.')
+
+        passing_score = spec.get('passing_score')
+        if passing_score is not None and passing_score != '':
+            try:
+                passing_score = Decimal(str(passing_score))
+            except (InvalidOperation, ValueError) as exc:
+                raise AssessmentPublishError(
+                    f'passing_score pada section {code} tidak valid.'
+                ) from exc
+        else:
+            passing_score = None
+
+        scoring_method = spec.get(
+            'scoring_method',
+            AssessmentSectionSnapshot.ScoringMethod.STANDARD,
+        )
+        if scoring_method not in AssessmentSectionSnapshot.ScoringMethod.values:
+            raise AssessmentPublishError(
+                f'scoring_method tidak dikenal pada section {code}: {scoring_method}.'
+            )
+
+        section = AssessmentSectionSnapshot.objects.create(
+            revision=locked_revision,
+            code=code,
+            name=name,
+            section_order=order,
+            duration_minutes=spec.get('duration_minutes'),
+            passing_score=passing_score,
+            scoring_method=scoring_method,
+        )
+        sections_by_code[code] = section
+
+    return sections_by_code
+
+
+def _freeze_stimulus(locked_revision, version: QuestionVersion, cache: dict):
+    stimulus = version.stimulus
+    if stimulus is None:
+        return None
+    if stimulus.pk not in cache:
+        cache[stimulus.pk] = AssessmentStimulusSnapshot.objects.create(
+            revision=locked_revision,
+            source_stimulus=stimulus,
+            title_snapshot=stimulus.title,
+            content_snapshot=stimulus.content,
+            media_url_snapshot=stimulus.media_url,
+        )
+    return cache[stimulus.pk]
+
+
 @transaction.atomic
 def publish_assessment_revision(
     revision: AssessmentRevision,
     item_specs=None,
+    section_specs=None,
     *,
     retire_previous: bool = True,
 ) -> AssessmentRevision:
-    """Freeze approved QuestionVersions into immutable snapshots and publish the revision."""
+    """Freeze approved QuestionVersions (with optional sections & stimuli) and publish."""
     locked_exam = Exam.objects.select_for_update().get(pk=revision.exam_id)
     locked_revision = (
         AssessmentRevision.objects
@@ -197,6 +285,9 @@ def publish_assessment_revision(
             f'Assessment revision berstatus {locked_revision.status} tidak dapat dipublish ulang.'
         )
 
+    sections_by_code = _create_sections_for_revision(locked_revision, section_specs)
+    stimulus_cache: dict[int, AssessmentStimulusSnapshot] = {}
+
     if item_specs is not None:
         if locked_revision.items.exists():
             raise AssessmentPublishError(
@@ -207,25 +298,41 @@ def publish_assessment_revision(
         for order, spec in enumerate(parsed_specs, start=1):
             version = spec['version']
             options = _validate_question_version_for_publish(version)
-            scoring_rule = spec['scoring_rule'] or _default_scoring_rule(version.question_type)
+            section = None
+            if spec['section_code']:
+                section = sections_by_code.get(spec['section_code'])
+                if section is None:
+                    raise AssessmentPublishError(
+                        f'Section code "{spec["section_code"]}" tidak ditemukan dalam daftar sections.'
+                    )
+
+            stimulus_snapshot = _freeze_stimulus(locked_revision, version, stimulus_cache)
+            scoring_rule = spec['scoring_rule'] or _default_scoring_rule(version, options, section)
 
             item_snapshot = AssessmentItemSnapshot.objects.create(
                 revision=locked_revision,
+                section=section,
+                stimulus=stimulus_snapshot,
                 question_version=version,
                 question_order=order,
                 weight=spec['weight'],
                 scoring_rule=scoring_rule,
                 question_type_snapshot=version.question_type,
                 question_text_snapshot=version.question_text,
+                media_url_snapshot=version.media_url,
                 explanation_snapshot=version.explanation,
+                expected_answer_snapshot=version.expected_answer_text,
+                numerical_tolerance_snapshot=version.numerical_tolerance,
             )
             AssessmentOptionSnapshot.objects.bulk_create([
                 AssessmentOptionSnapshot(
                     item=item_snapshot,
                     source_option=option,
                     option_text_snapshot=option.option_text,
+                    media_url_snapshot=option.media_url,
                     option_order=option.order,
                     is_correct_snapshot=option.is_correct,
+                    option_score_snapshot=option.option_score,
                 )
                 for option in options
             ])
@@ -305,6 +412,7 @@ def create_draft_revision_from_blueprint(
     revision = create_draft_revision(exam, blueprint=blueprint, created_by=created_by)
     rng = random.Random(seed)
     used_question_ids: set[int] = set()
+    stimulus_cache: dict[int, AssessmentStimulusSnapshot] = {}
     question_order = 1
 
     for rule in rules:
@@ -312,6 +420,7 @@ def create_draft_revision_from_blueprint(
             QuestionVersion.objects
             .filter(workflow_status=QuestionVersion.WorkflowStatus.PUBLISHED)
             .exclude(question_id__in=used_question_ids)
+            .select_related('stimulus')
             .prefetch_related('options')
             .order_by('question_id', '-version_number')
         )
@@ -328,7 +437,6 @@ def create_draft_revision_from_blueprint(
         if rule.question_type:
             qs = qs.filter(question_type=rule.question_type)
 
-        # Deduplicate to latest published version per Question
         latest_per_question = []
         seen_q = set()
         for qv in qs:
@@ -349,23 +457,30 @@ def create_draft_revision_from_blueprint(
 
         for version in selected:
             options = _validate_question_version_for_publish(version)
+            stimulus_snapshot = _freeze_stimulus(revision, version, stimulus_cache)
             item_snapshot = AssessmentItemSnapshot.objects.create(
                 revision=revision,
+                stimulus=stimulus_snapshot,
                 question_version=version,
                 question_order=question_order,
                 weight=rule.weight,
-                scoring_rule=_default_scoring_rule(version.question_type),
+                scoring_rule=_default_scoring_rule(version, options),
                 question_type_snapshot=version.question_type,
                 question_text_snapshot=version.question_text,
+                media_url_snapshot=version.media_url,
                 explanation_snapshot=version.explanation,
+                expected_answer_snapshot=version.expected_answer_text,
+                numerical_tolerance_snapshot=version.numerical_tolerance,
             )
             AssessmentOptionSnapshot.objects.bulk_create([
                 AssessmentOptionSnapshot(
                     item=item_snapshot,
                     source_option=option,
                     option_text_snapshot=option.option_text,
+                    media_url_snapshot=option.media_url,
                     option_order=option.order,
                     is_correct_snapshot=option.is_correct,
+                    option_score_snapshot=option.option_score,
                 )
                 for option in options
             ])

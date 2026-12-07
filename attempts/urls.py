@@ -7,12 +7,18 @@ from .views import (
     CreateCTTAnalysisRunAPIView,
     CTTAnalysisRunDetailAPIView,
     GradeAttemptResponseAPIView,
+    MyAttemptHistoryAPIView,
     SaveAttemptResponseAPIView,
     StartAttemptAPIView,
     SubmitAttemptAPIView,
 )
 
 urlpatterns = [
+    path(
+        'me/',
+        MyAttemptHistoryAPIView.as_view(),
+        name='my-attempt-history',
+    ),
     path(
         'exams/<int:exam_id>/start/',
         StartAttemptAPIView.as_view(),

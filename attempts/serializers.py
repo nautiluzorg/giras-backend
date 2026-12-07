@@ -2,13 +2,19 @@ from django.utils import timezone
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from exams.models import AssessmentItemSnapshot, AssessmentOptionSnapshot
+from exams.models import (
+    AssessmentItemSnapshot,
+    AssessmentOptionSnapshot,
+    AssessmentSectionSnapshot,
+    AssessmentStimulusSnapshot,
+)
 
 from .models import (
     AssessmentAnalysisRun,
     Attempt,
     AttemptResponse,
     AttemptScore,
+    AttemptSectionScore,
     DistractorStatistic,
     ItemStatistic,
     ReliabilityStatistic,
@@ -17,6 +23,42 @@ from .models import (
 
 class StartAttemptInputSerializer(serializers.Serializer):
     participant_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+
+
+class AttemptScoreSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AttemptScore
+        fields = [
+            'total_score',
+            'max_score',
+            'percentage',
+            'is_passed',
+            'scaled_score',
+            'calculation_version',
+            'calculated_at',
+        ]
+        read_only_fields = fields
+
+
+class AttemptSectionScoreSerializer(serializers.ModelSerializer):
+    section_code = serializers.CharField(source='section.code', read_only=True)
+    section_name = serializers.CharField(source='section.name', read_only=True)
+    section_order = serializers.IntegerField(source='section.section_order', read_only=True)
+
+    class Meta:
+        model = AttemptSectionScore
+        fields = [
+            'section',
+            'section_code',
+            'section_name',
+            'section_order',
+            'total_score',
+            'max_score',
+            'percentage',
+            'passing_score',
+            'is_passed',
+        ]
+        read_only_fields = fields
 
 
 class AttemptSerializer(serializers.ModelSerializer):
@@ -46,8 +88,67 @@ class AttemptSerializer(serializers.ModelSerializer):
         return max(0, int(delta))
 
 
+class MyAttemptHistorySerializer(serializers.ModelSerializer):
+    exam_title = serializers.CharField(source='exam.title', read_only=True)
+    category_code = serializers.CharField(source='exam.category.code', read_only=True, default=None)
+    score = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Attempt
+        fields = [
+            'id',
+            'exam',
+            'exam_title',
+            'category_code',
+            'assessment_revision',
+            'status',
+            'started_at',
+            'expires_at',
+            'finished_at',
+            'score',
+        ]
+        read_only_fields = fields
+
+    @extend_schema_field(AttemptScoreSerializer)
+    def get_score(self, obj: Attempt) -> dict | None:
+        try:
+            summary = obj.score_summary
+        except AttemptScore.DoesNotExist:
+            return None
+        return AttemptScoreSerializer(summary).data
+
+
+class AttemptSectionInfoSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AssessmentSectionSnapshot
+        fields = [
+            'id',
+            'code',
+            'name',
+            'section_order',
+            'duration_minutes',
+            'passing_score',
+        ]
+
+
+class AttemptStimulusInfoSerializer(serializers.ModelSerializer):
+    title = serializers.CharField(source='title_snapshot', read_only=True)
+    content = serializers.CharField(source='content_snapshot', read_only=True)
+    media_url = serializers.CharField(source='media_url_snapshot', read_only=True)
+
+    class Meta:
+        model = AssessmentStimulusSnapshot
+        fields = [
+            'id',
+            'title',
+            'content',
+            'media_url',
+        ]
+
+
 class AttemptOptionSnapshotSerializer(serializers.ModelSerializer):
     option_text = serializers.CharField(source='option_text_snapshot', read_only=True)
+    media_url = serializers.CharField(source='media_url_snapshot', read_only=True)
     order = serializers.IntegerField(source='option_order', read_only=True)
 
     class Meta:
@@ -55,15 +156,19 @@ class AttemptOptionSnapshotSerializer(serializers.ModelSerializer):
         fields = [
             'id',
             'option_text',
+            'media_url',
             'order',
         ]
 
 
 class AttemptQuestionSnapshotSerializer(serializers.ModelSerializer):
     question_text = serializers.CharField(source='question_text_snapshot', read_only=True)
+    media_url = serializers.CharField(source='media_url_snapshot', read_only=True)
     question_type = serializers.CharField(source='question_type_snapshot', read_only=True)
-    order = serializers.IntegerField(source='question_order', read_only=True)
-    options = AttemptOptionSnapshotSerializer(many=True, read_only=True)
+    order = serializers.SerializerMethodField()
+    section = AttemptSectionInfoSerializer(read_only=True)
+    stimulus = AttemptStimulusInfoSerializer(read_only=True)
+    options = serializers.SerializerMethodField()
     saved_response = serializers.SerializerMethodField()
 
     class Meta:
@@ -71,12 +176,42 @@ class AttemptQuestionSnapshotSerializer(serializers.ModelSerializer):
         fields = [
             'id',
             'question_text',
+            'media_url',
             'question_type',
             'order',
             'weight',
+            'section',
+            'stimulus',
             'options',
             'saved_response',
         ]
+
+    def get_order(self, obj: AssessmentItemSnapshot) -> int:
+        order_map = self.context.get('display_order_by_item', {})
+        return order_map.get(obj.id, obj.question_order)
+
+    @extend_schema_field(AttemptOptionSnapshotSerializer(many=True))
+    def get_options(self, obj: AssessmentItemSnapshot) -> list[dict]:
+        option_order_map = self.context.get('option_order_by_item', {})
+        all_options = list(obj.options.all())
+        custom_ids = option_order_map.get(obj.id)
+        if custom_ids:
+            by_id = {opt.id: opt for opt in all_options}
+            ordered = [by_id[oid] for oid in custom_ids if oid in by_id]
+            for opt in all_options:
+                if opt.id not in custom_ids:
+                    ordered.append(opt)
+            serialized = []
+            for idx, opt in enumerate(ordered, start=1):
+                serialized.append({
+                    'id': opt.id,
+                    'option_text': opt.option_text_snapshot,
+                    'media_url': opt.media_url_snapshot,
+                    'order': idx,
+                })
+            return serialized
+
+        return AttemptOptionSnapshotSerializer(all_options, many=True).data
 
     @extend_schema_field(dict)
     def get_saved_response(self, obj: AssessmentItemSnapshot) -> dict | None:
@@ -143,19 +278,6 @@ class GradedAttemptResponseSerializer(serializers.ModelSerializer):
             'graded_by',
             'graded_at',
             'grading_notes',
-        ]
-        read_only_fields = fields
-
-
-class AttemptScoreSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = AttemptScore
-        fields = [
-            'total_score',
-            'max_score',
-            'percentage',
-            'calculation_version',
-            'calculated_at',
         ]
         read_only_fields = fields
 

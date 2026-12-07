@@ -10,9 +10,20 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from config.permissions import ROLE_ADMIN, ROLE_PARTICIPANT, ROLE_REVIEWER, assign_role
-from exams.models import AssessmentRevision, Exam
+from exams.models import (
+    AssessmentRevision,
+    AssessmentSectionSnapshot,
+    Exam,
+    ExamEnrollment,
+)
 from exams.services import publish_assessment_revision
-from questions.models import Question, QuestionVersion, QuestionVersionOption
+from questions.models import (
+    AssessmentCategory,
+    Question,
+    QuestionStimulus,
+    QuestionVersion,
+    QuestionVersionOption,
+)
 
 from .models import (
     AssessmentAnalysisRun,
@@ -538,6 +549,214 @@ class AttemptLifecycleAndScoringTests(TestCase):
         self.assertEqual(async_res.status_code, 202)
         self.assertEqual(async_res.data['status'], AssessmentAnalysisRun.Status.DRAFT)
         self.assertEqual(mock_dispatch.call_count, 1)
+
+    def test_cpns_sections_tkp_option_score_passing_grade_history_and_leaderboard(self):
+        cpns_cat = AssessmentCategory.objects.create(code='CPNS-TEST', name='CPNS Test')
+        cpns_exam = Exam.objects.create(
+            title='SKD CPNS Test',
+            category=cpns_cat,
+            duration=45,
+        )
+        v_twk = _make_published_version('TWK Q1', [('Benar', True), ('Salah', False)])
+        v_tiu = _make_published_version('TIU Q1', [('Benar', True), ('Salah', False)])
+
+        tkp_q = Question.objects.create(exam=None, question_text='TKP Q1', order=1)
+        v_tkp = QuestionVersion.objects.create(
+            question=tkp_q,
+            version_number=1,
+            workflow_status=QuestionVersion.WorkflowStatus.PUBLISHED,
+            question_text='TKP Q1',
+        )
+        QuestionVersionOption.objects.create(
+            version=v_tkp, option_text='Poin 5', order=1, is_correct=True, option_score=Decimal('5.000')
+        )
+        QuestionVersionOption.objects.create(
+            version=v_tkp, option_text='Poin 4', order=2, is_correct=False, option_score=Decimal('4.000')
+        )
+        QuestionVersionOption.objects.create(
+            version=v_tkp, option_text='Poin 1', order=3, is_correct=False, option_score=Decimal('1.000')
+        )
+
+        rev = AssessmentRevision.objects.create(exam=cpns_exam, revision_number=1)
+        publish_assessment_revision(
+            rev,
+            section_specs=[
+                {'code': 'TWK', 'name': 'Wawasan Kebangsaan', 'passing_score': Decimal('5.000')},
+                {'code': 'TIU', 'name': 'Intelegensi Umum', 'passing_score': Decimal('5.000')},
+                {
+                    'code': 'TKP',
+                    'name': 'Karakteristik Pribadi',
+                    'passing_score': Decimal('4.000'),
+                    'scoring_method': AssessmentSectionSnapshot.ScoringMethod.OPTION_SCORE,
+                },
+            ],
+            item_specs=[
+                {'question_version': v_twk, 'weight': Decimal('5.000'), 'section_code': 'TWK'},
+                {'question_version': v_tiu, 'weight': Decimal('5.000'), 'section_code': 'TIU'},
+                {'question_version': v_tkp, 'weight': Decimal('5.000'), 'section_code': 'TKP'},
+            ],
+        )
+
+        # Category filter on /api/exams/
+        filtered = self.client.get('/api/exams/?category=CPNS-TEST')
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual([e['id'] for e in filtered.data], [cpns_exam.id])
+
+        # Participant A passes all 3 sections: TWK=5, TIU=5, TKP=4 -> total 14, is_passed=True
+        a_start = self.client.post(f'/api/attempts/exams/{cpns_exam.id}/start/', format='json')
+        a_id = a_start.data['id']
+        a_qs = self.client.get(f'/api/attempts/{a_id}/questions/').data
+        self.assertEqual([q['section']['code'] for q in a_qs], ['TWK', 'TIU', 'TKP'])
+
+        self.client.put(
+            f'/api/attempts/{a_id}/responses/',
+            data={'item_id': a_qs[0]['id'], 'selected_option_id': a_qs[0]['options'][0]['id']},
+            format='json',
+        )
+        self.client.put(
+            f'/api/attempts/{a_id}/responses/',
+            data={'item_id': a_qs[1]['id'], 'selected_option_id': a_qs[1]['options'][0]['id']},
+            format='json',
+        )
+        self.client.put(
+            f'/api/attempts/{a_id}/responses/',
+            data={'item_id': a_qs[2]['id'], 'selected_option_id': a_qs[2]['options'][1]['id']},
+            format='json',
+        )
+        a_sub = self.client.post(f'/api/attempts/{a_id}/submit/', format='json')
+        self.assertEqual(a_sub.status_code, 200)
+        self.assertEqual(a_sub.data['score']['total_score'], '14.000')
+        self.assertTrue(a_sub.data['score']['is_passed'])
+        self.assertEqual(len(a_sub.data['section_scores']), 3)
+        self.assertTrue(all(s['is_passed'] for s in a_sub.data['section_scores']))
+
+        # Participant B fails TIU (TWK=5, TIU=0, TKP=5 -> total 10, is_passed=False)
+        other_client = APIClient()
+        other_client.force_authenticate(user=self.other_participant)
+        b_start = other_client.post(f'/api/attempts/exams/{cpns_exam.id}/start/', format='json')
+        b_id = b_start.data['id']
+        b_qs = other_client.get(f'/api/attempts/{b_id}/questions/').data
+        other_client.put(
+            f'/api/attempts/{b_id}/responses/',
+            data={'item_id': b_qs[0]['id'], 'selected_option_id': b_qs[0]['options'][0]['id']},
+            format='json',
+        )
+        other_client.put(
+            f'/api/attempts/{b_id}/responses/',
+            data={'item_id': b_qs[1]['id'], 'selected_option_id': b_qs[1]['options'][1]['id']},
+            format='json',
+        )
+        other_client.put(
+            f'/api/attempts/{b_id}/responses/',
+            data={'item_id': b_qs[2]['id'], 'selected_option_id': b_qs[2]['options'][0]['id']},
+            format='json',
+        )
+        b_sub = other_client.post(f'/api/attempts/{b_id}/submit/', format='json')
+        self.assertEqual(b_sub.data['score']['total_score'], '10.000')
+        self.assertFalse(b_sub.data['score']['is_passed'])
+
+        # Leaderboard ranks A (#1) above B (#2)
+        lb = self.client.get(f'/api/exams/{cpns_exam.id}/leaderboard/')
+        self.assertEqual(lb.status_code, 200)
+        self.assertEqual(len(lb.data), 2)
+        self.assertEqual(lb.data[0]['rank'], 1)
+        self.assertEqual(lb.data[0]['username'], self.participant.username)
+        self.assertEqual(lb.data[1]['rank'], 2)
+
+        # Participant history (/api/attempts/me/)
+        history = self.client.get('/api/attempts/me/')
+        self.assertEqual(history.status_code, 200)
+        self.assertTrue(any(row['id'] == a_id and row['score']['is_passed'] for row in history.data))
+
+    def test_utbk_stimulus_numerical_autograde_shuffle_and_enrollment_policies(self):
+        stimulus = QuestionStimulus.objects.create(
+            title='Wacana PLTS',
+            content='Kapasitas awal 150 MW, naik 30 MW per tahun.',
+        )
+        q_num = Question.objects.create(
+            exam=None, question_text='Kapasitas 2027?', order=1, question_type=Question.QuestionType.NUMERICAL
+        )
+        v_num = QuestionVersion.objects.create(
+            question=q_num,
+            version_number=1,
+            workflow_status=QuestionVersion.WorkflowStatus.PUBLISHED,
+            question_text='Kapasitas 2027?',
+            stimulus=stimulus,
+            question_type=Question.QuestionType.NUMERICAL,
+            expected_answer_text='210',
+            numerical_tolerance=Decimal('0.05000'),
+        )
+        q_sa = Question.objects.create(
+            exam=None, question_text='Ibu kota RI?', order=2, question_type=Question.QuestionType.SHORT_ANSWER
+        )
+        v_sa = QuestionVersion.objects.create(
+            question=q_sa,
+            version_number=1,
+            workflow_status=QuestionVersion.WorkflowStatus.PUBLISHED,
+            question_text='Ibu kota RI?',
+            stimulus=stimulus,
+            question_type=Question.QuestionType.SHORT_ANSWER,
+            expected_answer_text='Jakarta|DKI Jakarta',
+        )
+
+        paid_exam = Exam.objects.create(
+            title='Tryout UTBK Premium',
+            duration=30,
+            is_free=False,
+            max_attempts=1,
+            shuffle_questions=True,
+            shuffle_options=True,
+            show_explanation=False,
+        )
+        publish_assessment_revision(
+            AssessmentRevision.objects.create(exam=paid_exam, revision_number=1),
+            item_specs=[
+                {'question_version': v_num, 'weight': Decimal('5.000')},
+                {'question_version': v_sa, 'weight': Decimal('5.000')},
+            ],
+        )
+
+        # Unenrolled participant gets 403
+        blocked = self.client.post(f'/api/attempts/exams/{paid_exam.id}/start/', format='json')
+        self.assertEqual(blocked.status_code, 403)
+
+        # Enroll participant -> start succeeds
+        ExamEnrollment.objects.create(exam=paid_exam, user=self.participant)
+        started = self.client.post(f'/api/attempts/exams/{paid_exam.id}/start/', format='json')
+        self.assertEqual(started.status_code, 201)
+        attempt_id = started.data['id']
+
+        # Max attempts (1) blocks second start with 409
+        second = self.client.post(f'/api/attempts/exams/{paid_exam.id}/start/', format='json')
+        self.assertEqual(second.status_code, 409)
+
+        # Shuffled order is deterministic across reloads & includes stimulus
+        qs_first = self.client.get(f'/api/attempts/{attempt_id}/questions/').data
+        qs_second = self.client.get(f'/api/attempts/{attempt_id}/questions/').data
+        self.assertEqual([q['id'] for q in qs_first], [q['id'] for q in qs_second])
+        self.assertEqual(qs_first[0]['stimulus']['title'], 'Wacana PLTS')
+
+        by_type = {q['question_type']: q for q in qs_first}
+        self.client.put(
+            f'/api/attempts/{attempt_id}/responses/',
+            data={'item_id': by_type['NUMERICAL']['id'], 'answer_text': '210,03'},
+            format='json',
+        )
+        self.client.put(
+            f'/api/attempts/{attempt_id}/responses/',
+            data={'item_id': by_type['SHORT_ANSWER']['id'], 'answer_text': 'dki jakarta'},
+            format='json',
+        )
+
+        sub = self.client.post(f'/api/attempts/{attempt_id}/submit/', format='json')
+        self.assertEqual(sub.status_code, 200)
+        self.assertEqual(sub.data['score']['total_score'], '10.000')
+        self.assertEqual(sub.data['score']['percentage'], '100.000')
+
+        # show_explanation=False hides explanation for participant
+        res = self.client.get(f'/api/attempts/{attempt_id}/result/')
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(all(item['explanation'] == '' for item in res.data['items']))
 
 
 class AttemptConcurrencyTests(TransactionTestCase):

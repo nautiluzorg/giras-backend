@@ -134,8 +134,10 @@ class QuestionVersionOptionSerializer(serializers.ModelSerializer):
         fields = [
             'id',
             'option_text',
+            'media_url',
             'order',
             'is_correct',
+            'option_score',
         ]
         read_only_fields = fields
 
@@ -247,11 +249,27 @@ class WorkflowCommentInputSerializer(serializers.Serializer):
 
 class QuestionOptionInputSerializer(serializers.Serializer):
     option_text = serializers.CharField()
+    media_url = serializers.CharField(max_length=500, required=False, allow_blank=True, default='')
     is_correct = serializers.BooleanField(default=False)
+    option_score = serializers.DecimalField(
+        max_digits=8,
+        decimal_places=3,
+        required=False,
+        allow_null=True,
+    )
 
 
 class QuestionManualCreateSerializer(serializers.Serializer):
     question_text = serializers.CharField()
+    media_url = serializers.CharField(max_length=500, required=False, allow_blank=True, default='')
+    stimulus_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    expected_answer_text = serializers.CharField(required=False, allow_blank=True, default='')
+    numerical_tolerance = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=5,
+        required=False,
+        allow_null=True,
+    )
     question_type = serializers.ChoiceField(
         choices=Question.QuestionType.choices,
         default=Question.QuestionType.SINGLE_CHOICE,

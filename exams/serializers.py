@@ -1,17 +1,50 @@
 from rest_framework import serializers
 
-from .models import AssessmentRevision, Exam
+from .models import AssessmentRevision, AssessmentSectionSnapshot, Exam
 
 
 class ExamSerializer(serializers.ModelSerializer):
+    category_code = serializers.CharField(source='category.code', read_only=True, default=None)
+    category_name = serializers.CharField(source='category.name', read_only=True, default=None)
+
     class Meta:
         model = Exam
         fields = [
             'id',
             'title',
+            'description',
+            'category',
+            'category_code',
+            'category_name',
             'duration',
             'is_active',
+            'available_from',
+            'available_until',
+            'max_attempts',
+            'passing_score',
+            'shuffle_questions',
+            'shuffle_options',
+            'show_result_immediately',
+            'show_explanation',
+            'is_free',
         ]
+
+
+class PublishRevisionSectionInputSerializer(serializers.Serializer):
+    code = serializers.CharField(max_length=50)
+    name = serializers.CharField(max_length=200)
+    duration_minutes = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    passing_score = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=3,
+        required=False,
+        allow_null=True,
+    )
+    scoring_method = serializers.ChoiceField(
+        choices=AssessmentSectionSnapshot.ScoringMethod.choices,
+        required=False,
+        default=AssessmentSectionSnapshot.ScoringMethod.STANDARD,
+    )
 
 
 class PublishRevisionItemInputSerializer(serializers.Serializer):
@@ -23,9 +56,11 @@ class PublishRevisionItemInputSerializer(serializers.Serializer):
         default='1',
     )
     scoring_rule = serializers.CharField(max_length=50, required=False, allow_blank=False)
+    section_code = serializers.CharField(max_length=50, required=False, allow_blank=True)
 
 
 class PublishAssessmentRevisionInputSerializer(serializers.Serializer):
+    sections = PublishRevisionSectionInputSerializer(many=True, required=False)
     items = PublishRevisionItemInputSerializer(many=True, required=False)
     retire_previous = serializers.BooleanField(required=False, default=True)
 
@@ -54,3 +89,15 @@ class AssessmentRevisionSerializer(serializers.ModelSerializer):
 
     def get_item_count(self, obj) -> int:
         return obj.items.count()
+
+
+class ExamLeaderboardEntrySerializer(serializers.Serializer):
+    rank = serializers.IntegerField()
+    attempt_id = serializers.IntegerField()
+    participant_id = serializers.IntegerField(allow_null=True)
+    username = serializers.CharField()
+    total_score = serializers.DecimalField(max_digits=10, decimal_places=3)
+    max_score = serializers.DecimalField(max_digits=10, decimal_places=3)
+    percentage = serializers.DecimalField(max_digits=7, decimal_places=3)
+    is_passed = serializers.BooleanField(allow_null=True)
+    finished_at = serializers.DateTimeField(allow_null=True)

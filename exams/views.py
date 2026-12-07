@@ -1,3 +1,4 @@
+from django.contrib.auth import get_user_model
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
@@ -5,12 +6,14 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from attempts.models import Attempt
 from config.permissions import IsAdminRole, IsInternalStaff
 
 from .models import AssessmentBlueprint, AssessmentRevision, Exam
 from .serializers import (
     AssessmentRevisionSerializer,
     CreateAssessmentRevisionInputSerializer,
+    ExamLeaderboardEntrySerializer,
     ExamSerializer,
     PublishAssessmentRevisionInputSerializer,
 )
@@ -23,6 +26,8 @@ from .services import (
     publish_assessment_revision,
 )
 
+User = get_user_model()
+
 
 class ExamListAPIView(APIView):
     def get_permissions(self):
@@ -32,7 +37,23 @@ class ExamListAPIView(APIView):
 
     @extend_schema(operation_id='exams_list', responses=ExamSerializer(many=True))
     def get(self, request):
-        exams = Exam.objects.filter(is_active=True).order_by('id')
+        exams = Exam.objects.select_related('category').filter(is_active=True).order_by('id')
+
+        category = request.query_params.get('category')
+        if category:
+            if category.isdigit():
+                exams = exams.filter(category_id=int(category))
+            else:
+                exams = exams.filter(category__code__iexact=category.strip())
+
+        is_free = request.query_params.get('is_free')
+        if is_free is not None:
+            lowered = is_free.strip().lower()
+            if lowered in {'true', '1'}:
+                exams = exams.filter(is_free=True)
+            elif lowered in {'false', '0'}:
+                exams = exams.filter(is_free=False)
+
         serializer = ExamSerializer(exams, many=True)
         return Response(serializer.data)
 
@@ -52,7 +73,11 @@ class ExamDetailAPIView(APIView):
 
     @extend_schema(operation_id='exams_detail', responses=ExamSerializer)
     def get(self, request, pk):
-        exam = get_object_or_404(Exam, pk=pk, is_active=True)
+        exam = get_object_or_404(
+            Exam.objects.select_related('category'),
+            pk=pk,
+            is_active=True,
+        )
         serializer = ExamSerializer(exam)
         return Response(serializer.data)
 
@@ -71,6 +96,66 @@ class ExamDetailAPIView(APIView):
         serializer.is_valid(raise_exception=True)
         exam = serializer.save()
         return Response(ExamSerializer(exam).data, status=status.HTTP_200_OK)
+
+
+class ExamLeaderboardAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses=ExamLeaderboardEntrySerializer(many=True))
+    def get(self, request, exam_id):
+        exam = get_object_or_404(Exam, pk=exam_id, is_active=True)
+        limit = min(100, max(1, int(request.query_params.get('limit', 50) or 50)))
+
+        scored_attempts = (
+            Attempt.objects
+            .filter(
+                exam=exam,
+                status__in=[Attempt.Status.SUBMITTED, Attempt.Status.EXPIRED],
+                score_summary__isnull=False,
+            )
+            .select_related('score_summary')
+            .order_by('-score_summary__total_score', 'finished_at', 'id')
+        )
+
+        # Keep best attempt per participant_id
+        best_rows = []
+        seen_participants = set()
+        participant_ids = []
+        for attempt in scored_attempts:
+            key = attempt.participant_id if attempt.participant_id is not None else f'anon-{attempt.id}'
+            if key in seen_participants:
+                continue
+            seen_participants.add(key)
+            best_rows.append(attempt)
+            if attempt.participant_id is not None:
+                participant_ids.append(attempt.participant_id)
+            if len(best_rows) >= limit:
+                break
+
+        usernames_by_id = dict(
+            User.objects.filter(id__in=participant_ids).values_list('id', 'username')
+        )
+
+        entries = []
+        for rank, attempt in enumerate(best_rows, start=1):
+            summary = attempt.score_summary
+            username = (
+                usernames_by_id.get(attempt.participant_id)
+                or (f'Peserta #{attempt.participant_id}' if attempt.participant_id else f'Attempt #{attempt.id}')
+            )
+            entries.append({
+                'rank': rank,
+                'attempt_id': attempt.id,
+                'participant_id': attempt.participant_id,
+                'username': username,
+                'total_score': summary.total_score,
+                'max_score': summary.max_score,
+                'percentage': summary.percentage,
+                'is_passed': summary.is_passed,
+                'finished_at': attempt.finished_at,
+            })
+
+        return Response(ExamLeaderboardEntrySerializer(entries, many=True).data)
 
 
 class ExamRevisionListCreateAPIView(APIView):
@@ -130,12 +215,14 @@ class PublishAssessmentRevisionAPIView(APIView):
 
         validated = input_serializer.validated_data
         item_specs = validated.get('items')
+        section_specs = validated.get('sections')
         retire_previous = validated.get('retire_previous', True)
 
         try:
             published_revision = publish_assessment_revision(
                 revision,
                 item_specs=item_specs,
+                section_specs=section_specs,
                 retire_previous=retire_previous,
             )
         except AssessmentRevisionStateError as exc:

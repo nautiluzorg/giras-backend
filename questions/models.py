@@ -221,6 +221,36 @@ class Tag(models.Model):
         return self.name
 
 
+class QuestionStimulus(models.Model):
+    """Shared reading passage, case study, table, or media attached to one or more questions."""
+
+    title = models.CharField(max_length=250)
+    content = models.TextField(blank=True)
+    media_url = models.CharField(max_length=500, blank=True)
+    source = models.ForeignKey(
+        QuestionSource,
+        on_delete=models.SET_NULL,
+        related_name='stimuli',
+        null=True,
+        blank=True,
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='created_stimuli',
+        null=True,
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return self.title
+
+
 class QuestionBank(models.Model):
     code = models.CharField(max_length=50, unique=True)
     name = models.CharField(max_length=200)
@@ -477,8 +507,15 @@ class QuestionOption(models.Model):
         related_name='options',
     )
     option_text = models.TextField()
+    media_url = models.CharField(max_length=500, blank=True)
     order = models.PositiveIntegerField()
     is_correct = models.BooleanField(default=False)
+    option_score = models.DecimalField(
+        max_digits=8,
+        decimal_places=3,
+        null=True,
+        blank=True,
+    )
 
     class Meta:
         constraints = [
@@ -515,7 +552,22 @@ class QuestionVersion(models.Model):
         default=WorkflowStatus.DRAFT,
     )
     question_text = models.TextField()
+    media_url = models.CharField(max_length=500, blank=True)
+    stimulus = models.ForeignKey(
+        QuestionStimulus,
+        on_delete=models.SET_NULL,
+        related_name='question_versions',
+        null=True,
+        blank=True,
+    )
     explanation = models.TextField(blank=True)
+    expected_answer_text = models.TextField(blank=True)
+    numerical_tolerance = models.DecimalField(
+        max_digits=10,
+        decimal_places=5,
+        null=True,
+        blank=True,
+    )
     question_type = models.CharField(
         max_length=30,
         choices=Question.QuestionType.choices,
@@ -628,8 +680,15 @@ class QuestionVersionOption(models.Model):
         related_name='options',
     )
     option_text = models.TextField()
+    media_url = models.CharField(max_length=500, blank=True)
     order = models.PositiveIntegerField()
     is_correct = models.BooleanField(default=False)
+    option_score = models.DecimalField(
+        max_digits=8,
+        decimal_places=3,
+        null=True,
+        blank=True,
+    )
 
     class Meta:
         ordering = ['version_id', 'order']

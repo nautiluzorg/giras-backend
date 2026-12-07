@@ -3,8 +3,10 @@ from django.contrib import admin
 from .models import (
     AssessmentAnalysisRun,
     Attempt,
+    AttemptItemOrder,
     AttemptResponse,
     AttemptScore,
+    AttemptSectionScore,
     DistractorStatistic,
     ItemStatistic,
     ReliabilityStatistic,
@@ -49,10 +51,33 @@ class AttemptResponseAdmin(admin.ModelAdmin):
 
 @admin.register(AttemptScore)
 class AttemptScoreAdmin(admin.ModelAdmin):
-    list_display = ('attempt', 'total_score', 'max_score', 'percentage', 'calculation_version', 'calculated_at')
+    list_display = (
+        'attempt',
+        'total_score',
+        'max_score',
+        'percentage',
+        'is_passed',
+        'scaled_score',
+        'calculation_version',
+        'calculated_at',
+    )
+    list_filter = ('is_passed',)
     search_fields = ('attempt__id',)
     autocomplete_fields = ('attempt',)
     readonly_fields = ('calculated_at',)
+
+
+@admin.register(AttemptSectionScore)
+class AttemptSectionScoreAdmin(admin.ModelAdmin):
+    list_display = ('attempt', 'section', 'total_score', 'max_score', 'passing_score', 'is_passed')
+    list_filter = ('is_passed', 'section__code')
+    autocomplete_fields = ('attempt',)
+
+
+@admin.register(AttemptItemOrder)
+class AttemptItemOrderAdmin(admin.ModelAdmin):
+    list_display = ('attempt', 'display_order', 'item')
+    autocomplete_fields = ('attempt', 'item')
 
 
 @admin.register(AssessmentAnalysisRun)

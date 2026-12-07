@@ -21,14 +21,17 @@ from .serializers import (
     AttemptQuestionSnapshotSerializer,
     AttemptResponseSavedSerializer,
     AttemptScoreSerializer,
+    AttemptSectionScoreSerializer,
     AttemptSerializer,
     CreateAnalysisRunInputSerializer,
     GradedAttemptResponseSerializer,
     ManualGradeInputSerializer,
+    MyAttemptHistorySerializer,
     SaveAttemptResponseInputSerializer,
     StartAttemptInputSerializer,
 )
 from .services import (
+    AttemptForbiddenError,
     AttemptStateError,
     AttemptValidationError,
     calculate_ctt_analysis,
@@ -52,6 +55,20 @@ def _get_authorized_attempt(request, attempt_id, *, select_related=()):
             status=status.HTTP_403_FORBIDDEN,
         )
     return attempt, None
+
+
+class MyAttemptHistoryAPIView(APIView):
+    permission_classes = [IsParticipantOrAdmin]
+
+    @extend_schema(responses=MyAttemptHistorySerializer(many=True))
+    def get(self, request):
+        attempts = (
+            Attempt.objects
+            .filter(participant_id=request.user.id)
+            .select_related('exam', 'exam__category', 'score_summary')
+            .order_by('-started_at', '-id')
+        )
+        return Response(MyAttemptHistorySerializer(attempts, many=True).data)
 
 
 class StartAttemptAPIView(APIView):
@@ -85,6 +102,12 @@ class StartAttemptAPIView(APIView):
             attempt = start_attempt(
                 exam,
                 participant_id=participant_id,
+                user=request.user,
+            )
+        except AttemptForbiddenError as exc:
+            return Response(
+                {'detail': str(exc)},
+                status=status.HTTP_403_FORBIDDEN,
             )
         except AttemptStateError as exc:
             return Response(
@@ -130,11 +153,30 @@ class AttemptQuestionListAPIView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
-        items = (
+        all_items = list(
             attempt.assessment_revision.items
+            .select_related('section', 'stimulus')
             .prefetch_related('options')
             .order_by('question_order')
         )
+        item_orders = list(attempt.item_orders.order_by('display_order'))
+        display_order_by_item = {}
+        option_order_by_item = {}
+
+        if item_orders:
+            items_by_id = {item.id: item for item in all_items}
+            ordered_items = []
+            for row in item_orders:
+                item = items_by_id.get(row.item_id)
+                if item is not None:
+                    ordered_items.append(item)
+                    display_order_by_item[item.id] = row.display_order
+                    if row.option_order_ids:
+                        option_order_by_item[item.id] = row.option_order_ids
+            items = ordered_items
+        else:
+            items = all_items
+
         responses_by_item = {
             response.item_id: response
             for response in attempt.responses.prefetch_related('selected_options')
@@ -142,7 +184,11 @@ class AttemptQuestionListAPIView(APIView):
         serializer = AttemptQuestionSnapshotSerializer(
             items,
             many=True,
-            context={'responses_by_item': responses_by_item},
+            context={
+                'responses_by_item': responses_by_item,
+                'display_order_by_item': display_order_by_item,
+                'option_order_by_item': option_order_by_item,
+            },
         )
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -213,10 +259,14 @@ class SubmitAttemptAPIView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        section_scores = finalized_attempt.section_scores.select_related('section').order_by(
+            'section__section_order'
+        )
         return Response(
             {
                 'attempt': AttemptSerializer(finalized_attempt).data,
                 'score': AttemptScoreSerializer(score).data,
+                'section_scores': AttemptSectionScoreSerializer(section_scores, many=True).data,
             },
             status=status.HTTP_200_OK,
         )
@@ -230,7 +280,7 @@ class AttemptResultAPIView(APIView):
         attempt, forbidden = _get_authorized_attempt(
             request,
             attempt_id,
-            select_related=('assessment_revision',),
+            select_related=('exam', 'assessment_revision'),
         )
         if forbidden is not None:
             return forbidden
@@ -241,6 +291,12 @@ class AttemptResultAPIView(APIView):
             return Response(
                 {'detail': 'Hasil belum tersedia sebelum attempt disubmit atau kedaluwarsa.'},
                 status=status.HTTP_409_CONFLICT,
+            )
+
+        if not attempt.exam.show_result_immediately and not is_admin_user(request.user):
+            return Response(
+                {'detail': 'Hasil ujian belum dirilis oleh penyelenggara.'},
+                status=status.HTTP_403_FORBIDDEN,
             )
 
         if not attempt.assessment_revision_id:
@@ -254,11 +310,19 @@ class AttemptResultAPIView(APIView):
         except AttemptScore.DoesNotExist:
             score = score_attempt(attempt)
 
-        items = attempt.assessment_revision.items.order_by('question_order')
+        section_scores = attempt.section_scores.select_related('section').order_by(
+            'section__section_order'
+        )
+        items = (
+            attempt.assessment_revision.items
+            .select_related('section')
+            .order_by('question_order')
+        )
         responses_by_item = {
             response.item_id: response
             for response in attempt.responses.prefetch_related('selected_options')
         }
+        allow_explanation = attempt.exam.show_explanation or is_admin_user(request.user)
 
         item_results = []
         for item in items:
@@ -266,6 +330,8 @@ class AttemptResultAPIView(APIView):
             item_results.append({
                 'item_id': item.id,
                 'question_order': item.question_order,
+                'section_code': item.section.code if item.section_id else None,
+                'section_name': item.section.name if item.section_id else None,
                 'question_type': item.question_type_snapshot,
                 'question_text': item.question_text_snapshot,
                 'weight': str(item.weight),
@@ -278,13 +344,14 @@ class AttemptResultAPIView(APIView):
                 'score': str(response.score) if response else '0.000',
                 'graded_at': response.graded_at if response else None,
                 'grading_notes': response.grading_notes if response else '',
-                'explanation': item.explanation_snapshot,
+                'explanation': item.explanation_snapshot if allow_explanation else '',
             })
 
         return Response(
             {
                 'attempt': AttemptSerializer(attempt).data,
                 'score': AttemptScoreSerializer(score).data,
+                'section_scores': AttemptSectionScoreSerializer(section_scores, many=True).data,
                 'items': item_results,
             },
             status=status.HTTP_200_OK,

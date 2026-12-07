@@ -1,23 +1,28 @@
+import random
 from collections import defaultdict
 from datetime import timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from math import sqrt
 
 from django.db import transaction
 from django.utils import timezone
 
+from config.permissions import is_admin_user
 from exams.models import (
     AssessmentItemSnapshot,
     AssessmentOptionSnapshot,
     Exam,
+    ExamEnrollment,
 )
 from exams.services import get_active_revision
 
 from .models import (
     AssessmentAnalysisRun,
     Attempt,
+    AttemptItemOrder,
     AttemptResponse,
     AttemptScore,
+    AttemptSectionScore,
     DistractorStatistic,
     ItemStatistic,
     ReliabilityStatistic,
@@ -36,6 +41,10 @@ class AttemptStateError(AttemptError):
     """Raised when an operation is invalid for the current attempt state."""
 
 
+class AttemptForbiddenError(AttemptError):
+    """Raised when a participant does not have active enrollment for a restricted exam."""
+
+
 class AttemptExpiredError(AttemptStateError):
     """Raised when an attempt has passed its expiration deadline."""
 
@@ -51,9 +60,90 @@ def _quantize_stat(value: Decimal | float | None) -> Decimal | None:
     return decimal_value.quantize(STAT_QUANT, rounding=ROUND_HALF_UP)
 
 
+def _create_attempt_item_orders(attempt: Attempt, exam: Exam, *, seed: int | None = None):
+    if not exam.shuffle_questions and not exam.shuffle_options:
+        return
+
+    items = list(
+        attempt.assessment_revision.items
+        .select_related('section')
+        .prefetch_related('options')
+        .order_by('section__section_order', 'question_order')
+    )
+    if not items:
+        return
+
+    rng = random.Random(seed if seed is not None else attempt.pk)
+
+    if exam.shuffle_questions:
+        grouped = defaultdict(list)
+        section_order_keys = []
+        for item in items:
+            key = item.section_id
+            if key not in grouped:
+                section_order_keys.append(key)
+            grouped[key].append(item)
+
+        ordered_items = []
+        for key in section_order_keys:
+            group_items = grouped[key]
+            rng.shuffle(group_items)
+            ordered_items.extend(group_items)
+    else:
+        ordered_items = items
+
+    order_rows = []
+    for display_order, item in enumerate(ordered_items, start=1):
+        opt_ids = [opt.id for opt in item.options.all().order_by('option_order')]
+        if exam.shuffle_options and len(opt_ids) > 1:
+            rng.shuffle(opt_ids)
+        order_rows.append(
+            AttemptItemOrder(
+                attempt=attempt,
+                item=item,
+                display_order=display_order,
+                option_order_ids=opt_ids,
+            )
+        )
+    AttemptItemOrder.objects.bulk_create(order_rows)
+
+
 @transaction.atomic
-def start_attempt(exam: Exam, *, participant_id: int | None = None) -> Attempt:
-    """Create an IN_PROGRESS attempt bound to the exam's active revision."""
+def start_attempt(
+    exam: Exam,
+    *,
+    participant_id: int | None = None,
+    user=None,
+    seed: int | None = None,
+) -> Attempt:
+    """Create an IN_PROGRESS attempt bound to the exam's active revision with policy checks."""
+    now = timezone.now()
+    if exam.available_from and now < exam.available_from:
+        raise AttemptStateError('Ujian belum dibuka sesuai jadwal.')
+    if exam.available_until and now > exam.available_until:
+        raise AttemptStateError('Periode pengerjaan ujian sudah ditutup.')
+
+    if not exam.is_free and user is not None and not is_admin_user(user):
+        enrollment = ExamEnrollment.objects.filter(
+            exam=exam,
+            user=user,
+            status=ExamEnrollment.Status.ACTIVE,
+        ).first()
+        if enrollment is None or (enrollment.expires_at and now > enrollment.expires_at):
+            raise AttemptForbiddenError(
+                'Anda belum terdaftar atau tidak memiliki akses aktif untuk tryout ini.'
+            )
+
+    if exam.max_attempts > 0 and participant_id is not None:
+        existing_count = Attempt.objects.filter(
+            exam=exam,
+            participant_id=participant_id,
+        ).count()
+        if existing_count >= exam.max_attempts:
+            raise AttemptStateError(
+                f'Batas maksimal percobaan ({exam.max_attempts}x) untuk ujian ini telah tercapai.'
+            )
+
     revision = get_active_revision(exam)
     if revision is None:
         raise AttemptStateError('Exam belum memiliki revision yang dipublish.')
@@ -65,6 +155,7 @@ def start_attempt(exam: Exam, *, participant_id: int | None = None) -> Attempt:
     )
     attempt.expires_at = attempt.started_at + timedelta(minutes=exam.duration)
     attempt.save(update_fields=['expires_at'])
+    _create_attempt_item_orders(attempt, exam, seed=seed)
     return attempt
 
 
@@ -253,14 +344,51 @@ def grade_attempt_response(
     return locked_response, attempt_score
 
 
+def _item_max_score(item: AssessmentItemSnapshot) -> Decimal:
+    option_scores = [
+        opt.option_score_snapshot
+        for opt in item.options.all()
+        if opt.option_score_snapshot is not None
+    ]
+    if item.scoring_rule == 'OPTION_SCORE' or option_scores:
+        return max(option_scores) if option_scores else item.weight
+    return item.weight
+
+
+def _evaluate_text_response(item: AssessmentItemSnapshot, answer_text: str) -> bool | None:
+    expected = (item.expected_answer_snapshot or '').strip()
+    given = (answer_text or '').strip()
+    if not expected or not given:
+        return None
+
+    if item.question_type_snapshot == 'NUMERICAL':
+        try:
+            given_val = Decimal(given.replace(',', '.'))
+            expected_val = Decimal(expected.replace(',', '.'))
+        except InvalidOperation:
+            return False
+        tolerance = item.numerical_tolerance_snapshot or Decimal('0')
+        return abs(given_val - expected_val) <= tolerance
+
+    if item.question_type_snapshot == 'SHORT_ANSWER':
+        acceptable = {part.strip().casefold() for part in expected.split('|') if part.strip()}
+        return given.casefold() in acceptable
+
+    return None
+
+
 def score_attempt(attempt: Attempt) -> AttemptScore:
-    """Score objective responses and aggregate manual grades against immutable snapshots."""
+    """Score responses (standard, TKP option_score, multi-select, exact/numerical, manual) & sections."""
     if not attempt.assessment_revision_id:
         raise ValueError('Attempt belum memiliki assessment revision.')
 
     items = list(
-        attempt.assessment_revision.items.prefetch_related('options').order_by('question_order')
+        attempt.assessment_revision.items
+        .select_related('section')
+        .prefetch_related('options')
+        .order_by('question_order')
     )
+    sections = list(attempt.assessment_revision.sections.order_by('section_order'))
     responses = {
         response.item_id: response
         for response in attempt.responses.select_related('selected_option').prefetch_related(
@@ -269,19 +397,27 @@ def score_attempt(attempt: Attempt) -> AttemptScore:
     }
 
     total_score = Decimal('0')
-    max_score = sum((item.weight for item in items), Decimal('0'))
+    max_score = Decimal('0')
+    section_totals: dict[int, Decimal] = defaultdict(lambda: Decimal('0'))
+    section_maxes: dict[int, Decimal] = defaultdict(lambda: Decimal('0'))
     now = timezone.now()
     responses_to_update = []
 
     with transaction.atomic():
         for item in items:
+            item_max = _item_max_score(item)
+            max_score += item_max
+            if item.section_id:
+                section_maxes[item.section_id] += item_max
+
             response = responses.get(item.id)
             if response is None:
                 continue
 
             if response.graded_at is not None:
-                # Preserve manual grading result
                 total_score += response.score
+                if item.section_id:
+                    section_totals[item.section_id] += response.score
                 continue
 
             if item.question_type_snapshot == 'MULTIPLE_CHOICE':
@@ -310,27 +446,86 @@ def score_attempt(attempt: Attempt) -> AttemptScore:
                 response.submitted_at = response.submitted_at or now
                 responses_to_update.append(response)
                 total_score += response.score
+                if item.section_id:
+                    section_totals[item.section_id] += response.score
                 continue
 
             selected_option = response.selected_option
             if selected_option is not None and selected_option.item_id != item.id:
                 raise ValueError('Jawaban memilih opsi dari item assessment yang berbeda.')
 
-            if selected_option is None:
-                # Non-objective response awaiting manual grading
+            if selected_option is not None:
+                if selected_option.option_score_snapshot is not None:
+                    response.score = selected_option.option_score_snapshot
+                    response.is_correct = selected_option.option_score_snapshot >= item_max
+                else:
+                    response.is_correct = selected_option.is_correct_snapshot
+                    response.score = item.weight if response.is_correct else Decimal('0')
+
+                response.submitted_at = response.submitted_at or now
+                responses_to_update.append(response)
+                total_score += response.score
+                if item.section_id:
+                    section_totals[item.section_id] += response.score
                 continue
 
-            response.is_correct = selected_option.is_correct_snapshot
-            response.score = item.weight if response.is_correct else Decimal('0')
-            response.submitted_at = response.submitted_at or now
-            responses_to_update.append(response)
-            total_score += response.score
+            # Auto-grade SHORT_ANSWER / NUMERICAL when expected answer is defined
+            text_correct = _evaluate_text_response(item, response.answer_text)
+            if text_correct is not None:
+                response.is_correct = text_correct
+                response.score = item.weight if text_correct else Decimal('0')
+                response.submitted_at = response.submitted_at or now
+                responses_to_update.append(response)
+                total_score += response.score
+                if item.section_id:
+                    section_totals[item.section_id] += response.score
 
         if responses_to_update:
             AttemptResponse.objects.bulk_update(
                 responses_to_update,
                 fields=['is_correct', 'score', 'submitted_at'],
             )
+
+        section_pass_flags = []
+        for section in sections:
+            sec_total = section_totals[section.id]
+            sec_max = section_maxes[section.id]
+            sec_pct = (
+                (sec_total / sec_max * Decimal('100')).quantize(
+                    PERCENT_QUANT, rounding=ROUND_HALF_UP
+                )
+                if sec_max
+                else Decimal('0')
+            )
+            sec_passed = (
+                (sec_total >= section.passing_score)
+                if section.passing_score is not None
+                else None
+            )
+            if sec_passed is not None:
+                section_pass_flags.append(sec_passed)
+
+            AttemptSectionScore.objects.update_or_create(
+                attempt=attempt,
+                section=section,
+                defaults={
+                    'total_score': sec_total,
+                    'max_score': sec_max,
+                    'percentage': sec_pct,
+                    'passing_score': section.passing_score,
+                    'is_passed': sec_passed,
+                },
+            )
+
+        exam_passing = attempt.exam.passing_score
+        if section_pass_flags and not all(section_pass_flags):
+            overall_passed = False
+        elif exam_passing is not None:
+            overall_passed = total_score >= exam_passing
+        elif section_pass_flags:
+            overall_passed = True
+        else:
+            overall_passed = None
 
         raw_percentage = (
             (total_score / max_score * Decimal('100')) if max_score else Decimal('0')
@@ -343,20 +538,13 @@ def score_attempt(attempt: Attempt) -> AttemptScore:
                 'total_score': total_score,
                 'max_score': max_score,
                 'percentage': percentage,
+                'is_passed': overall_passed,
             },
         )[0]
 
 
 def calculate_ctt_analysis(analysis_run: AssessmentAnalysisRun) -> AssessmentAnalysisRun:
-    """Calculate CTT counts, item/distractor stats, and reliability (KR-20 or Cronbach's Alpha).
-
-    Conventions:
-    - Only SUBMITTED attempts belonging to analysis_run.revision are included.
-    - facility_index uses evaluated (non-omitted) responses as denominator.
-    - point_biserial uses corrected item-rest total score.
-    - Uses KR-20 for uniform-weight dichotomous items, and Cronbach's Alpha when
-      item weights differ or partial/manual scores are present.
-    """
+    """Calculate CTT counts, item/distractor stats, and reliability (KR-20 or Cronbach's Alpha)."""
     analysis_run.status = AssessmentAnalysisRun.Status.RUNNING
     analysis_run.error_message = ''
     analysis_run.save(update_fields=['status', 'error_message'])
@@ -498,6 +686,9 @@ def calculate_ctt_analysis(analysis_run: AssessmentAnalysisRun) -> AssessmentAna
 def _requires_cronbach_alpha(items, response_rows) -> bool:
     if len({item.weight for item in items}) > 1:
         return True
+    for item in items:
+        if item.scoring_rule == 'OPTION_SCORE':
+            return True
     for response in response_rows:
         if response.graded_at is not None:
             return True

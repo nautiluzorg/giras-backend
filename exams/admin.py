@@ -5,16 +5,41 @@ from .models import (
     AssessmentItemSnapshot,
     AssessmentOptionSnapshot,
     AssessmentRevision,
+    AssessmentSectionSnapshot,
+    AssessmentStimulusSnapshot,
     BlueprintRule,
     Exam,
+    ExamEnrollment,
 )
 
 
 @admin.register(Exam)
 class ExamAdmin(admin.ModelAdmin):
-    list_display = ('title', 'duration', 'is_active')
-    list_filter = ('is_active',)
-    search_fields = ('title',)
+    list_display = ('title', 'category', 'duration', 'is_free', 'is_active', 'passing_score')
+    list_filter = ('is_active', 'is_free', 'category')
+    search_fields = ('title', 'description')
+    autocomplete_fields = ('category',)
+
+
+@admin.register(ExamEnrollment)
+class ExamEnrollmentAdmin(admin.ModelAdmin):
+    list_display = ('exam', 'user', 'status', 'enrolled_at', 'expires_at')
+    list_filter = ('status', 'exam')
+    search_fields = ('exam__title', 'user__username')
+    autocomplete_fields = ('exam', 'user')
+
+
+@admin.register(AssessmentSectionSnapshot)
+class AssessmentSectionSnapshotAdmin(admin.ModelAdmin):
+    list_display = ('revision', 'section_order', 'code', 'name', 'passing_score', 'scoring_method')
+    list_filter = ('scoring_method', 'revision__exam')
+    search_fields = ('code', 'name')
+
+
+@admin.register(AssessmentStimulusSnapshot)
+class AssessmentStimulusSnapshotAdmin(admin.ModelAdmin):
+    list_display = ('revision', 'title_snapshot', 'frozen_at')
+    search_fields = ('title_snapshot', 'content_snapshot')
 
 
 class AssessmentOptionSnapshotInline(admin.TabularInline):
