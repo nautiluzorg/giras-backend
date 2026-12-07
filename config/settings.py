@@ -71,6 +71,7 @@ INSTALLED_APPS = [
     'rest_framework',
     'drf_spectacular',
     #Local apps
+    'accounts',
     'exams',
     'attempts',
     'questions',
@@ -256,11 +257,23 @@ USE_TZ = True
 STATIC_URL = 'static/'
 
 
-# Email
-# https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
+# Email & Frontend Base URL (Django 6.1 native MAILERS)
+FRONTEND_BASE_URL = os.getenv('FRONTEND_BASE_URL', 'http://localhost:5173')
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'no-reply@giras.id')
+_email_backend = os.getenv(
+    'EMAIL_BACKEND',
+    'django.core.mail.backends.console.EmailBackend',
+)
+_default_mailer: dict = {'BACKEND': _email_backend}
+if _email_backend.endswith('smtp.EmailBackend'):
+    _default_mailer['OPTIONS'] = {
+        'host': os.getenv('EMAIL_HOST', ''),
+        'port': int(os.getenv('EMAIL_PORT', '587')),
+        'username': os.getenv('EMAIL_HOST_USER', ''),
+        'password': os.getenv('EMAIL_HOST_PASSWORD', ''),
+        'use_tls': _get_bool_env('EMAIL_USE_TLS', default=True),
+    }
 
 MAILERS = {
-    'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
-    },
+    'default': _default_mailer,
 }

@@ -7,7 +7,6 @@ from drf_spectacular.views import (
 )
 
 from .auth_views import (
-    CurrentUserProfileAPIView,
     ThrottledTokenObtainPairView,
     ThrottledTokenRefreshView,
 )
@@ -21,7 +20,7 @@ urlpatterns = [
     path('api/redoc/', SpectacularRedocView.as_view(url_name='api-schema'), name='api-redoc'),
     path('api/auth/token/', ThrottledTokenObtainPairView.as_view(), name='token-obtain-pair'),
     path('api/auth/token/refresh/', ThrottledTokenRefreshView.as_view(), name='token-refresh'),
-    path('api/auth/me/', CurrentUserProfileAPIView.as_view(), name='auth-me'),
+    path('api/auth/', include('accounts.urls')),
     path('api/exams/', include('exams.urls')),
     path('api/attempts/', include('attempts.urls')),
     path('api/', include('questions.urls')),
