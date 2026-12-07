@@ -79,6 +79,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -111,16 +112,45 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
+_db_engine = os.getenv('DB_ENGINE', 'django.db.backends.mysql')
+_db_options: dict = {}
+if _db_engine.endswith('mysql'):
+    _db_options = {
+        'charset': 'utf8mb4',
+        'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
+    }
+
 DATABASES = {
     'default': {
-        'ENGINE': os.getenv('DB_ENGINE', 'django.db.backends.mysql'),
+        'ENGINE': _db_engine,
         'NAME': _get_required_env('DB_NAME'),
         'USER': _get_required_env('DB_USER'),
         'PASSWORD': os.getenv('DB_PASSWORD', ''),
         'HOST': os.getenv('DB_HOST', '127.0.0.1'),
         'PORT': os.getenv('DB_PORT', '3306'),
+        'CONN_MAX_AGE': int(os.getenv('DB_CONN_MAX_AGE', '60')),
+        'CONN_HEALTH_CHECKS': True,
+        'OPTIONS': _db_options,
     }
 }
+
+# Caching (Redis when REDIS_URL is configured; LocMem fallback for local dev/tests)
+REDIS_URL = os.getenv('REDIS_URL', '').strip()
+if REDIS_URL and 'test' not in sys.argv:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': REDIS_URL,
+            'TIMEOUT': 300,
+        }
+    }
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'giras-local-cache',
+        }
+    }
 
 
 # Password validation
@@ -145,6 +175,7 @@ CORS_ALLOWED_ORIGINS = _get_list_env(
     'CORS_ALLOWED_ORIGINS',
     default='http://localhost:5173',
 )
+CSRF_TRUSTED_ORIGINS = _get_list_env('CSRF_TRUSTED_ORIGINS')
 
 # AI Provider
 GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', '')
@@ -242,19 +273,32 @@ if 'test' in sys.argv:
 # Internationalization
 # https://docs.djangoproject.com/en/6.1/topics/i18n/
 
-LANGUAGE_CODE = 'en-us'
+LANGUAGE_CODE = 'id'
 
-TIME_ZONE = 'UTC'
+TIME_ZONE = os.getenv('DJANGO_TIME_ZONE', 'Asia/Jakarta')
 
 USE_I18N = True
 
 USE_TZ = True
 
+APP_VERSION = os.getenv('APP_VERSION', '1.0.0')
 
-# Static files (CSS, JavaScript, Images)
-# https://docs.djangoproject.com/en/6.1/howto/static-files/
 
-STATIC_URL = 'static/'
+# Static & Media files (WhiteNoise serves static files cleanly in production)
+
+STATIC_URL = '/static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+MEDIA_URL = '/media/'
+MEDIA_ROOT = BASE_DIR / 'media'
+
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage',
+    },
+}
 
 
 # Email & Frontend Base URL (Django 6.1 native MAILERS)
@@ -262,7 +306,9 @@ FRONTEND_BASE_URL = os.getenv('FRONTEND_BASE_URL', 'http://localhost:5173')
 DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'no-reply@giras.id')
 _email_backend = os.getenv(
     'EMAIL_BACKEND',
-    'django.core.mail.backends.console.EmailBackend',
+    'django.core.mail.backends.console.EmailBackend'
+    if DEBUG
+    else 'django.core.mail.backends.smtp.EmailBackend',
 )
 _default_mailer: dict = {'BACKEND': _email_backend}
 if _email_backend.endswith('smtp.EmailBackend'):
@@ -277,3 +323,18 @@ if _email_backend.endswith('smtp.EmailBackend'):
 MAILERS = {
     'default': _default_mailer,
 }
+
+# Optional Sentry observability (enabled only when SENTRY_DSN is set and sentry-sdk is installed)
+SENTRY_DSN = os.getenv('SENTRY_DSN', '').strip()
+if SENTRY_DSN and 'test' not in sys.argv:
+    try:
+        import sentry_sdk
+
+        sentry_sdk.init(
+            dsn=SENTRY_DSN,
+            traces_sample_rate=float(os.getenv('SENTRY_TRACES_SAMPLE_RATE', '0.1')),
+            send_default_pii=False,
+            release=APP_VERSION,
+        )
+    except ImportError:
+        pass

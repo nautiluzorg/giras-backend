@@ -1,0 +1,167 @@
+# Panduan Deployment Produksi GIRAS (Indonesia)
+
+Panduan ini mencakup cara menjalankan **GIRAS Backend (Django 6.1 + Gunicorn + MySQL 8.0 + Redis 7)** bersama **GIRAS Frontend (React 19 + Nginx)** di server produksi (VPS Indonesia / GCP `asia-southeast2` Jakarta / DigitalOcean Singapore).
+
+---
+
+## 1. Rekomendasi Spesifikasi Server Awal
+
+- **Region**: Jakarta (`asia-southeast2`) atau Singapura (latensi rendah untuk peserta Indonesia).
+- **Minimal VPS**: 2 vCPU, 4 GB RAM, 40 GB SSD (cukup untuk ratusan peserta tryout serentak dengan `GUNICORN_WORKERS=3`, `GUNICORN_THREADS=2`).
+- **Software di Host**: Docker Engine 24+ & Docker Compose v2 (`docker compose version`).
+- **Struktur Direktori**:
+  ```text
+  /opt/giras/
+  ├── giras-backend/
+  └── giras-frontend/
+  ```
+
+---
+
+## 2. Siapkan Environment Produksi (`.env.prod`)
+
+Di dalam `/opt/giras/giras-backend/`, salin template dan sesuaikan seluruh nilai sensitif:
+
+```bash
+cp .env.example .env.prod
+chmod 600 .env.prod
+```
+
+Pastikan variabel penting berikut terisi benar di `.env.prod`:
+
+```env
+DJANGO_SECRET_KEY=<generate-minimal-50-karakter-acak>
+DJANGO_DEBUG=False
+DJANGO_ALLOWED_HOSTS=tryout.domainanda.id,www.tryout.domainanda.id
+DJANGO_TIME_ZONE=Asia/Jakarta
+APP_VERSION=1.0.0
+
+DB_NAME=giras_db
+DB_USER=giras
+DB_PASSWORD=<password-mysql-kuat>
+MYSQL_ROOT_PASSWORD=<password-root-mysql-kuat>
+DB_CONN_MAX_AGE=60
+
+CORS_ALLOWED_ORIGINS=https://tryout.domainanda.id
+CSRF_TRUSTED_ORIGINS=https://tryout.domainanda.id
+FRONTEND_BASE_URL=https://tryout.domainanda.id
+
+# Email Transaksional (verifikasi email & reset password)
+DEFAULT_FROM_EMAIL=no-reply@domainanda.id
+EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
+EMAIL_HOST=smtp.resend.com
+EMAIL_PORT=587
+EMAIL_HOST_USER=resend
+EMAIL_HOST_PASSWORD=<api-key-smtp>
+EMAIL_USE_TLS=True
+
+# Opsional: AI Question Generator & Monitoring
+GEMINI_API_KEY=<kunci-google-ai-studio>
+SENTRY_DSN=
+
+# Reverse Proxy HTTPS (Cloudflare / Caddy / Nginx host)
+SECURE_SSL_REDIRECT=True
+USE_X_FORWARDED_PROTO=True
+
+# Runtime Docker Compose
+VITE_API_BASE_URL=/api
+APP_HTTP_PORT=8080
+GUNICORN_WORKERS=3
+GUNICORN_THREADS=2
+RUN_MIGRATIONS=true
+```
+
+> **Tip Generate Secret Key:**
+> `python3 -c "import secrets; print(secrets.token_urlsafe(50))"`
+
+---
+
+## 3. Jalankan Stack Produksi
+
+Dari `/opt/giras/giras-backend/`:
+
+```bash
+docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+```
+
+Cek status kontainer dan kesehatan layanan:
+
+```bash
+docker compose -f docker-compose.prod.yml ps
+curl -fsS http://127.0.0.1:8080/api/health/
+curl -fsS http://127.0.0.1:8080/api/health/ready/
+```
+
+Respons `/api/health/ready/` yang sehat:
+```json
+{
+  "status": "ok",
+  "database": "ok",
+  "db_latency_ms": 1.25,
+  "cache": "ok",
+  "timezone": "Asia/Jakarta",
+  "version": "1.0.0"
+}
+```
+
+---
+
+## 4. Inisialisasi Akun Admin & Role RBAC
+
+Buat akun superuser pertama dan pastikan grup RBAC terbentuk:
+
+```bash
+docker exec -it giras-backend python manage.py createsuperuser
+```
+
+*(Opsional khusus staging)* Jika ingin mengisi contoh tryout CPNS/UTBK/SMA:
+```bash
+docker exec -it giras-backend python manage.py seed_demo
+```
+> **Peringatan**: Jangan jalankan `seed_demo` di server produksi publik karena akun demo menggunakan password standar.
+
+---
+
+## 5. HTTPS / TLS (Wajib untuk Produksi)
+
+Disarankan memasang reverse proxy HTTPS di depan port `APP_HTTP_PORT` (mis. `127.0.0.1:8080`) menggunakan **Caddy** (SSL Let's Encrypt otomatis):
+
+```caddyfile
+tryout.domainanda.id {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Atau gunakan Nginx + Certbot (`certbot --nginx -d tryout.domainanda.id`) dan arahkan `proxy_pass http://127.0.0.1:8080;` dengan header `X-Forwarded-Proto $scheme`.
+
+---
+
+## 6. Backup Database Harian Otomatis
+
+Script [backup_mysql.sh](../scripts/backup_mysql.sh) sudah mendukung kompresi `gzip` dan retensi otomatis (default 14 hari).
+
+Contoh uji manual:
+```bash
+set -a && source .env.prod && set +a
+DOCKER_CONTAINER=giras-db BACKUP_DIR=/opt/giras/backups ./scripts/backup_mysql.sh
+```
+
+Tambahkan ke `crontab -e` agar berjalan otomatis setiap pukul 02.00 WIB:
+```cron
+0 2 * * * cd /opt/giras/giras-backend && /bin/bash -c 'set -a && source .env.prod && set +a && DOCKER_CONTAINER=giras-db BACKUP_DIR=/opt/giras/backups ./scripts/backup_mysql.sh >> /var/log/giras-backup.log 2>&1'
+```
+
+Contoh restore jika dibutuhkan:
+```bash
+gunzip -c /opt/giras/backups/giras_db_YYYYMMDDTHHMMSSZ.sql.gz | docker exec -i -e MYSQL_PWD="$DB_PASSWORD" giras-db mysql -u "$DB_USER" "$DB_NAME"
+```
+
+---
+
+## 7. Audit Keamanan Sebelum Go-Live
+
+Jalankan checklist bawaan Django pada konfigurasi produksi:
+```bash
+docker exec -it giras-backend python manage.py check --deploy
+```
+Pastikan tidak ada peringatan `security.W*` yang tersisa (kecuali yang sengaja ditangani di layer proxy/CDN).

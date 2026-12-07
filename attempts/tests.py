@@ -538,6 +538,14 @@ class AttemptLifecycleAndScoringTests(TestCase):
         self.assertEqual(health.status_code, 200)
         self.assertEqual(health.data, {'status': 'ok', 'database': 'ok'})
 
+        ready = anon.get('/api/health/ready/')
+        self.assertEqual(ready.status_code, 200)
+        self.assertEqual(ready.data['status'], 'ok')
+        self.assertEqual(ready.data['database'], 'ok')
+        self.assertEqual(ready.data['cache'], 'ok')
+        self.assertIn('db_latency_ms', ready.data)
+        self.assertIn('timezone', ready.data)
+
         admin_client = APIClient()
         admin_client.force_authenticate(user=self.admin)
         with patch('attempts.views.dispatch_background_task') as mock_dispatch:
