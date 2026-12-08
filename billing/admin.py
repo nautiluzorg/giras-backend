@@ -1,0 +1,61 @@
+from django.contrib import admin
+
+from .models import Order, PaymentWebhookEvent, TryoutPackage, Voucher
+
+
+@admin.register(TryoutPackage)
+class TryoutPackageAdmin(admin.ModelAdmin):
+    list_display = (
+        'code',
+        'title',
+        'category',
+        'price_idr',
+        'duration_days',
+        'is_active',
+        'is_featured',
+        'display_order',
+    )
+    list_filter = ('is_active', 'is_featured', 'category')
+    search_fields = ('code', 'slug', 'title')
+    prepopulated_fields = {'slug': ('title',)}
+    filter_horizontal = ('exams',)
+
+
+@admin.register(Voucher)
+class VoucherAdmin(admin.ModelAdmin):
+    list_display = (
+        'code',
+        'discount_type',
+        'discount_value',
+        'package',
+        'used_count',
+        'max_uses',
+        'is_active',
+        'valid_until',
+    )
+    list_filter = ('discount_type', 'is_active', 'package')
+    search_fields = ('code', 'description')
+
+
+@admin.register(Order)
+class OrderAdmin(admin.ModelAdmin):
+    list_display = (
+        'invoice_number',
+        'user',
+        'package',
+        'total_idr',
+        'payment_provider',
+        'status',
+        'paid_at',
+        'created_at',
+    )
+    list_filter = ('status', 'payment_provider', 'created_at')
+    search_fields = ('invoice_number', 'user__username', 'user__email', 'payment_reference')
+    readonly_fields = ('invoice_number', 'created_at', 'updated_at')
+
+
+@admin.register(PaymentWebhookEvent)
+class PaymentWebhookEventAdmin(admin.ModelAdmin):
+    list_display = ('id', 'provider', 'event_id', 'order', 'signature_valid', 'processed', 'received_at')
+    list_filter = ('provider', 'signature_valid', 'processed')
+    readonly_fields = ('provider', 'event_id', 'order', 'payload', 'signature_valid', 'processed', 'received_at')

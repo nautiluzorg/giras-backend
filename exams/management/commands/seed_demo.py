@@ -4,6 +4,7 @@ from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
+from billing.models import TryoutPackage, Voucher
 from config.permissions import (
     ROLE_ADMIN,
     ROLE_AUTHOR,
@@ -422,8 +423,107 @@ class Command(BaseCommand):
                 ],
             )
 
+        # 4. Seed Demo Tryout Packages & Vouchers (Free, Manual/Paid, School Access Code)
+        pkg_starter, _ = TryoutPackage.objects.get_or_create(
+            code='PKG-STARTER-FREE',
+            defaults={
+                'slug': 'starter-tryout-gratis-2026',
+                'title': 'Starter Tryout & Diagnostic Test Gratis',
+                'subtitle': 'Cocok untuk mencoba simulasi CAT GIRAS tanpa biaya',
+                'description': 'Akses gratis simulasi pilihan ganda, kompleks, dan esai lengkap dengan rapor skor otomatis.',
+                'category': categories['SMA'],
+                'badge': 'GRATIS',
+                'highlights': [
+                    'Akses langsung tanpa pembayaran',
+                    'Simulasi CAT dengan timer & auto-save offline',
+                    'Pembahasan & rapor skor otomatis',
+                ],
+                'price_idr': 0,
+                'duration_days': 0,
+                'is_active': True,
+                'is_featured': False,
+                'display_order': 1,
+            },
+        )
+        pkg_starter.exams.add(demo_exam)
+
+        pkg_cpns, _ = TryoutPackage.objects.get_or_create(
+            code='PKG-CPNS-2026',
+            defaults={
+                'slug': 'paket-tryout-skd-cpns-2026',
+                'title': 'Paket Intensif SKD CPNS 2026 (TWK • TIU • TKP)',
+                'subtitle': 'Simulasi CAT BKN lengkap dengan bobot TKP 1-5 & passing grade subtest',
+                'description': 'Latihan terstruktur SKD CPNS dengan rapor per subtest, pembahasan detail, dan peringkat nasional.',
+                'category': categories['CPNS'],
+                'badge': 'BEST SELLER',
+                'highlights': [
+                    'Subtest lengkap TWK, TIU & TKP (bobot opsi 1-5)',
+                    'Evaluasi ambang batas (passing grade) per subtest',
+                    'Peringkat nasional & pembahasan lengkap',
+                    'Masa aktif akses 12 bulan',
+                ],
+                'price_idr': 49000,
+                'original_price_idr': 99000,
+                'duration_days': 365,
+                'is_active': True,
+                'is_featured': True,
+                'display_order': 2,
+            },
+        )
+        pkg_cpns.exams.add(cpns_exam)
+
+        pkg_utbk, _ = TryoutPackage.objects.get_or_create(
+            code='PKG-UTBK-2026',
+            defaults={
+                'slug': 'paket-tryout-utbk-snbt-2026',
+                'title': 'Paket Super Intensif UTBK-SNBT 2026',
+                'subtitle': 'Literasi, Penalaran Matematika (KaTeX) & wacana stimulus bersama',
+                'description': 'Dirancang untuk siswa SMA/SMK/MA persiapan masuk PTN dengan soal wacana dan numerik otomatis.',
+                'category': categories['UTBK'],
+                'badge': 'POPULER UTBK',
+                'highlights': [
+                    'Wacana stimulus bersama & soal numerik otomatis',
+                    'Rendering rumus matematika tajam (KaTeX)',
+                    'Acak opsi jawaban & pembahasan lengkap',
+                    'Masa aktif akses 8 bulan',
+                ],
+                'price_idr': 59000,
+                'original_price_idr': 119000,
+                'duration_days': 240,
+                'is_active': True,
+                'is_featured': True,
+                'display_order': 3,
+            },
+        )
+        pkg_utbk.exams.add(utbk_exam)
+
+        Voucher.objects.get_or_create(
+            code='GIRAS50',
+            defaults={
+                'description': 'Diskon 50% promo peluncuran semua paket tryout',
+                'discount_type': Voucher.DiscountType.PERCENT,
+                'discount_value': 50,
+                'max_uses': 500,
+                'is_active': True,
+                'created_by': admin,
+            },
+        )
+        Voucher.objects.get_or_create(
+            code='SEKOLAHGRATIS',
+            defaults={
+                'description': 'Kode akses gratis 100% mitra sekolah untuk Paket UTBK-SNBT 2026',
+                'discount_type': Voucher.DiscountType.FREE_ACCESS,
+                'discount_value': 100,
+                'package': pkg_utbk,
+                'max_uses': 200,
+                'is_active': True,
+                'created_by': admin,
+            },
+        )
+
         self.stdout.write(self.style.SUCCESS('Demo data GIRAS (CPNS, UTBK, Sekolah) siap digunakan!'))
         self.stdout.write('Akun demo lokal (password: password123):')
         for username, _, role, _ in DEMO_USERS:
             self.stdout.write(f'  - {username} ({role})')
         self.stdout.write(f'Exam siap uji: #{demo_exam.id} "{demo_exam.title}", #{cpns_exam.id} "{cpns_exam.title}", #{utbk_exam.id} "{utbk_exam.title}"')
+        self.stdout.write('Voucher demo: GIRAS50 (diskon 50%), SEKOLAHGRATIS (kode akses 100% gratis UTBK)')

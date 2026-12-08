@@ -22,6 +22,7 @@ urlpatterns = [
     path('api/auth/token/', ThrottledTokenObtainPairView.as_view(), name='token-obtain-pair'),
     path('api/auth/token/refresh/', ThrottledTokenRefreshView.as_view(), name='token-refresh'),
     path('api/auth/', include('accounts.urls')),
+    path('api/billing/', include('billing.urls')),
     path('api/exams/', include('exams.urls')),
     path('api/attempts/', include('attempts.urls')),
     path('api/', include('questions.urls')),

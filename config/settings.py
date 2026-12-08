@@ -72,6 +72,7 @@ INSTALLED_APPS = [
     'drf_spectacular',
     #Local apps
     'accounts',
+    'billing',
     'exams',
     'attempts',
     'questions',
@@ -323,6 +324,18 @@ if _email_backend.endswith('smtp.EmailBackend'):
 MAILERS = {
     'default': _default_mailer,
 }
+
+# Billing & Pluggable Payment Providers ('manual' default; switch to 'midtrans' when PG account is ready)
+PAYMENT_PROVIDER = os.getenv('PAYMENT_PROVIDER', 'manual')
+PAYMENT_BANK_NAME = os.getenv('PAYMENT_BANK_NAME', 'BCA')
+PAYMENT_BANK_ACCOUNT_NUMBER = os.getenv('PAYMENT_BANK_ACCOUNT_NUMBER', '1234567890')
+PAYMENT_BANK_ACCOUNT_NAME = os.getenv('PAYMENT_BANK_ACCOUNT_NAME', 'GIRAS Assessment Indonesia')
+PAYMENT_WHATSAPP_NUMBER = os.getenv('PAYMENT_WHATSAPP_NUMBER', '6281234567890')
+PAYMENT_QRIS_IMAGE_URL = os.getenv('PAYMENT_QRIS_IMAGE_URL', '')
+
+MIDTRANS_IS_PRODUCTION = _get_bool_env('MIDTRANS_IS_PRODUCTION', default=False)
+MIDTRANS_SERVER_KEY = os.getenv('MIDTRANS_SERVER_KEY', '')
+MIDTRANS_CLIENT_KEY = os.getenv('MIDTRANS_CLIENT_KEY', '')
 
 # Optional Sentry observability (enabled only when SENTRY_DSN is set and sentry-sdk is installed)
 SENTRY_DSN = os.getenv('SENTRY_DSN', '').strip()
