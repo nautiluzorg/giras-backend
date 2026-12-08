@@ -4,6 +4,7 @@ from .models import (
     AssessmentAnalysisRun,
     Attempt,
     AttemptItemOrder,
+    AttemptProctoringEvent,
     AttemptResponse,
     AttemptScore,
     AttemptSectionScore,
@@ -21,6 +22,7 @@ class AttemptAdmin(admin.ModelAdmin):
         'assessment_revision',
         'participant_id',
         'status',
+        'violation_count',
         'started_at',
         'expires_at',
         'finished_at',
@@ -110,3 +112,19 @@ class ReliabilityStatisticAdmin(admin.ModelAdmin):
     list_filter = ('method',)
     autocomplete_fields = ('analysis_run',)
     readonly_fields = ('calculated_at',)
+
+
+@admin.register(AttemptProctoringEvent)
+class AttemptProctoringEventAdmin(admin.ModelAdmin):
+    list_display = (
+        'attempt',
+        'event_type',
+        'is_violation',
+        'client_session_id',
+        'ip_address',
+        'occurred_at',
+    )
+    list_filter = ('event_type', 'is_violation', 'occurred_at')
+    search_fields = ('attempt__id', 'client_session_id', 'ip_address')
+    autocomplete_fields = ('attempt',)
+    readonly_fields = ('occurred_at',)

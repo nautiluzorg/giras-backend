@@ -52,6 +52,9 @@ class Attempt(models.Model):
         blank=True,
     )
 
+    violation_count = models.PositiveIntegerField(default=0)
+    active_session_id = models.CharField(max_length=80, blank=True)
+
     class Meta:
         indexes = [
             models.Index(
@@ -207,6 +210,54 @@ class AttemptItemOrder(models.Model):
 
     def __str__(self):
         return f'Attempt #{self.attempt_id} pos {self.display_order} -> item {self.item_id}'
+
+
+class AttemptProctoringEvent(models.Model):
+    class EventType(models.TextChoices):
+        TAB_SWITCH = 'TAB_SWITCH', 'Perpindahan Tab / Aplikasi'
+        WINDOW_BLUR = 'WINDOW_BLUR', 'Kehilangan Fokus Jendela'
+        FULLSCREEN_EXIT = 'FULLSCREEN_EXIT', 'Keluar Mode Layar Penuh'
+        COPY_ATTEMPT = 'COPY_ATTEMPT', 'Percobaan Salin / Potong Soal'
+        CONTEXT_MENU = 'CONTEXT_MENU', 'Klik Kanan Diblokir'
+        MULTIPLE_SESSION = 'MULTIPLE_SESSION', 'Terdeteksi Sesi Ganda / Perangkat Lain'
+        FULLSCREEN_ENTER = 'FULLSCREEN_ENTER', 'Masuk Mode Layar Penuh'
+
+    VIOLATION_TYPES = {
+        EventType.TAB_SWITCH,
+        EventType.WINDOW_BLUR,
+        EventType.FULLSCREEN_EXIT,
+        EventType.COPY_ATTEMPT,
+        EventType.CONTEXT_MENU,
+        EventType.MULTIPLE_SESSION,
+    }
+
+    attempt = models.ForeignKey(
+        Attempt,
+        on_delete=models.PROTECT,
+        related_name='proctoring_events',
+    )
+    event_type = models.CharField(
+        max_length=30,
+        choices=EventType.choices,
+    )
+    is_violation = models.BooleanField(default=True)
+    client_session_id = models.CharField(max_length=80, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=300, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    occurred_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-occurred_at', '-id']
+        indexes = [
+            models.Index(
+                fields=['attempt', 'is_violation', 'occurred_at'],
+                name='idx_proct_attempt_viol_at',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Attempt #{self.attempt_id} - {self.event_type} ({self.occurred_at})'
 
 
 class AssessmentAnalysisRun(models.Model):

@@ -27,6 +27,10 @@ class ExamSerializer(serializers.ModelSerializer):
             'show_result_immediately',
             'show_explanation',
             'is_free',
+            'require_fullscreen',
+            'disable_copy_paste',
+            'max_violations',
+            'auto_submit_on_violation',
         ]
 
 

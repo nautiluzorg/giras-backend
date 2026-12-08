@@ -32,6 +32,17 @@ class Exam(models.Model):
     show_result_immediately = models.BooleanField(default=True)
     show_explanation = models.BooleanField(default=True)
     is_free = models.BooleanField(default=True)
+    # Exam Integrity & Lightweight Proctoring Policies
+    require_fullscreen = models.BooleanField(default=False)
+    disable_copy_paste = models.BooleanField(default=True)
+    max_violations = models.PositiveIntegerField(
+        default=0,
+        help_text='0 berarti hanya dicatat tanpa batas pelanggaran otomatis.',
+    )
+    auto_submit_on_violation = models.BooleanField(
+        default=False,
+        help_text='Jika aktif dan max_violations > 0, ujian otomatis dikumpulkan saat batas tercapai.',
+    )
 
     def __str__(self):
         return self.title

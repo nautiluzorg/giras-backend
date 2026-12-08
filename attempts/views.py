@@ -20,17 +20,26 @@ from exams.models import AssessmentRevision, Exam
 
 from .export_service import build_exam_scores_csv
 from .models import AssessmentAnalysisRun, Attempt, AttemptResponse, AttemptScore
+from .proctoring_service import (
+    build_exam_proctoring_summary,
+    extract_client_ip,
+    record_proctoring_event,
+)
 from .serializers import (
     AssessmentAnalysisRunSerializer,
+    AttemptProctoringEventSerializer,
     AttemptQuestionSnapshotSerializer,
     AttemptResponseSavedSerializer,
     AttemptScoreSerializer,
     AttemptSectionScoreSerializer,
     AttemptSerializer,
     CreateAnalysisRunInputSerializer,
+    ExamProctoringSummaryItemSerializer,
     GradedAttemptResponseSerializer,
     ManualGradeInputSerializer,
     MyAttemptHistorySerializer,
+    ProctoringEventInputSerializer,
+    ProctoringEventRecordResponseSerializer,
     SaveAttemptResponseInputSerializer,
     StartAttemptInputSerializer,
 )
@@ -499,3 +508,55 @@ class ExamScoresExportCSVAPIView(APIView):
             f'attachment; filename="rekap_nilai_{safe_name}.csv"'
         )
         return response
+
+
+class AttemptProctoringEventListCreateAPIView(APIView):
+    permission_classes = [IsParticipantOrAdmin]
+
+    @extend_schema(responses={200: AttemptProctoringEventSerializer(many=True)})
+    def get(self, request, attempt_id):
+        attempt = get_object_or_404(Attempt, pk=attempt_id)
+        is_staff = IsInternalStaff().has_permission(request, self)
+        if not is_staff and not can_access_attempt(request.user, attempt):
+            return Response(
+                {'detail': 'Anda tidak memiliki izin mengakses log integritas attempt ini.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        events = attempt.proctoring_events.all()[:100]
+        return Response(AttemptProctoringEventSerializer(events, many=True).data)
+
+    @extend_schema(
+        request=ProctoringEventInputSerializer,
+        responses={201: ProctoringEventRecordResponseSerializer},
+    )
+    def post(self, request, attempt_id):
+        attempt, forbidden = _get_authorized_attempt(request, attempt_id, select_related=('exam',))
+        if forbidden is not None:
+            return forbidden
+
+        serializer = ProctoringEventInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        validated = serializer.validated_data
+
+        result = record_proctoring_event(
+            attempt=attempt,
+            event_type=validated['event_type'],
+            client_session_id=validated.get('client_session_id', ''),
+            metadata=validated.get('metadata', {}),
+            ip_address=extract_client_ip(request),
+            user_agent=request.META.get('HTTP_USER_AGENT', ''),
+        )
+        return Response(
+            ProctoringEventRecordResponseSerializer(result).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class ExamProctoringSummaryAPIView(APIView):
+    permission_classes = [IsInternalStaff]
+
+    @extend_schema(responses={200: ExamProctoringSummaryItemSerializer(many=True)})
+    def get(self, request, exam_id):
+        exam = get_object_or_404(Exam, pk=exam_id)
+        summary = build_exam_proctoring_summary(exam=exam)
+        return Response(ExamProctoringSummaryItemSerializer(summary, many=True).data)

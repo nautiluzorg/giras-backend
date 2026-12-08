@@ -2,10 +2,12 @@ from django.urls import path
 
 from .views import (
     AttemptDetailAPIView,
+    AttemptProctoringEventListCreateAPIView,
     AttemptQuestionListAPIView,
     AttemptResultAPIView,
     CreateCTTAnalysisRunAPIView,
     CTTAnalysisRunDetailAPIView,
+    ExamProctoringSummaryAPIView,
     ExamScoresExportCSVAPIView,
     GradeAttemptResponseAPIView,
     MyAttemptHistoryAPIView,
@@ -31,9 +33,19 @@ urlpatterns = [
         name='exam-scores-export-csv',
     ),
     path(
+        'exams/<int:exam_id>/proctoring-summary/',
+        ExamProctoringSummaryAPIView.as_view(),
+        name='exam-proctoring-summary',
+    ),
+    path(
         '<int:attempt_id>/',
         AttemptDetailAPIView.as_view(),
         name='attempt-detail',
+    ),
+    path(
+        '<int:attempt_id>/proctoring-events/',
+        AttemptProctoringEventListCreateAPIView.as_view(),
+        name='attempt-proctoring-events',
     ),
     path(
         '<int:attempt_id>/questions/',

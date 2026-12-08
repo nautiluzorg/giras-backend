@@ -12,6 +12,7 @@ from exams.models import (
 from .models import (
     AssessmentAnalysisRun,
     Attempt,
+    AttemptProctoringEvent,
     AttemptResponse,
     AttemptScore,
     AttemptSectionScore,
@@ -76,6 +77,7 @@ class AttemptSerializer(serializers.ModelSerializer):
             'expires_at',
             'finished_at',
             'remaining_seconds',
+            'violation_count',
         ]
         read_only_fields = fields
 
@@ -105,6 +107,7 @@ class MyAttemptHistorySerializer(serializers.ModelSerializer):
             'started_at',
             'expires_at',
             'finished_at',
+            'violation_count',
             'score',
         ]
         read_only_fields = fields
@@ -371,3 +374,48 @@ class AssessmentAnalysisRunSerializer(serializers.ModelSerializer):
             'distractor_statistics',
         ]
         read_only_fields = fields
+
+
+class ProctoringEventInputSerializer(serializers.Serializer):
+    event_type = serializers.ChoiceField(choices=AttemptProctoringEvent.EventType.choices)
+    client_session_id = serializers.CharField(max_length=80, required=False, allow_blank=True, default='')
+    metadata = serializers.DictField(required=False, default=dict)
+
+
+class AttemptProctoringEventSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AttemptProctoringEvent
+        fields = [
+            'id',
+            'event_type',
+            'is_violation',
+            'client_session_id',
+            'ip_address',
+            'metadata',
+            'occurred_at',
+        ]
+        read_only_fields = fields
+
+
+class ProctoringEventRecordResponseSerializer(serializers.Serializer):
+    event = AttemptProctoringEventSerializer(allow_null=True)
+    violation_count = serializers.IntegerField()
+    max_violations = serializers.IntegerField()
+    auto_submitted = serializers.BooleanField()
+    attempt_status = serializers.CharField()
+    session_conflict = serializers.BooleanField()
+
+
+class ExamProctoringSummaryItemSerializer(serializers.Serializer):
+    attempt_id = serializers.IntegerField()
+    participant_id = serializers.IntegerField(allow_null=True)
+    username = serializers.CharField()
+    full_name = serializers.CharField()
+    institution_name = serializers.CharField()
+    status = serializers.CharField()
+    violation_count = serializers.IntegerField()
+    event_breakdown = serializers.DictField(child=serializers.IntegerField())
+    percentage = serializers.CharField(allow_null=True)
+    last_event_at = serializers.DateTimeField(allow_null=True)
+    started_at = serializers.DateTimeField()
+    finished_at = serializers.DateTimeField(allow_null=True)

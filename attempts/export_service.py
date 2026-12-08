@@ -88,6 +88,7 @@ def build_exam_scores_csv(*, exam: Exam, revision_id: int | None = None) -> str:
         'Skor Maks',
         'Persentase (%)',
         'Status Kelulusan',
+        'Pelanggaran Integritas',
         *[f'Skor {code}' for code in section_codes],
     ]
 
@@ -138,6 +139,7 @@ def build_exam_scores_csv(*, exam: Exam, revision_id: int | None = None) -> str:
             max_score,
             percentage,
             passed_label,
+            attempt.violation_count,
             *[section_map.get(code, '') for code in section_codes],
         ]
         writer.writerow(row)
