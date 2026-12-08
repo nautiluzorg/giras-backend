@@ -1,6 +1,9 @@
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
-from rest_framework import status
+from rest_framework import serializers, status
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -14,6 +17,7 @@ from config.throttles import AIGenerationRateThrottle
 from exams.models import Exam
 from exams.services import get_active_revision
 
+from .import_service import bulk_import_questions, generate_import_template_csv
 from .models import AIGenerationRun, Question, QuestionVersion
 from .serializers import (
     AIGenerationRequestSerializer,
@@ -447,3 +451,52 @@ class RetireQuestionVersionAPIView(APIView):
             'options', 'reviews', 'status_history',
         ).get(pk=updated.pk)
         return Response(QuestionVersionDetailSerializer(updated).data, status=status.HTTP_200_OK)
+
+
+class QuestionBulkImportInputSerializer(serializers.Serializer):
+    file = serializers.FileField()
+    auto_publish = serializers.BooleanField(required=False, default=False)
+    dry_run = serializers.BooleanField(required=False, default=False)
+
+
+class QuestionBulkImportResponseSerializer(serializers.Serializer):
+    total_rows = serializers.IntegerField()
+    valid_rows = serializers.IntegerField()
+    created_count = serializers.IntegerField()
+    failed_count = serializers.IntegerField()
+    workflow_status = serializers.CharField()
+    dry_run = serializers.BooleanField()
+    created_version_ids = serializers.ListField(child=serializers.IntegerField())
+    errors = serializers.ListField(child=serializers.DictField())
+
+
+class QuestionImportTemplateAPIView(APIView):
+    permission_classes = [IsAuthorOrAdmin]
+
+    @extend_schema(responses={200: OpenApiTypes.BINARY})
+    def get(self, request):
+        csv_content = generate_import_template_csv()
+        response = HttpResponse(csv_content, content_type='text/csv; charset=utf-8')
+        response['Content-Disposition'] = 'attachment; filename="giras_template_import_soal.csv"'
+        return response
+
+
+class QuestionBulkImportAPIView(APIView):
+    permission_classes = [IsAuthorOrAdmin]
+    parser_classes = [MultiPartParser, FormParser]
+
+    @extend_schema(
+        request=QuestionBulkImportInputSerializer,
+        responses={200: QuestionBulkImportResponseSerializer, 201: QuestionBulkImportResponseSerializer},
+    )
+    def post(self, request):
+        serializer = QuestionBulkImportInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = bulk_import_questions(
+            uploaded_file=serializer.validated_data['file'],
+            user=request.user,
+            auto_publish=serializer.validated_data.get('auto_publish', False),
+            dry_run=serializer.validated_data.get('dry_run', False),
+        )
+        http_status = status.HTTP_200_OK if result['dry_run'] else status.HTTP_201_CREATED
+        return Response(QuestionBulkImportResponseSerializer(result).data, status=http_status)

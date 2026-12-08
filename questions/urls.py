@@ -5,7 +5,9 @@ from .views import (
     AIGenerationRunDetailAPIView,
     ExamQuestionListAPIView,
     PublishQuestionVersionAPIView,
+    QuestionBulkImportAPIView,
     QuestionCreateAPIView,
+    QuestionImportTemplateAPIView,
     QuestionVersionBranchAPIView,
     QuestionVersionDetailAPIView,
     QuestionVersionListAPIView,
@@ -24,6 +26,16 @@ urlpatterns = [
         'questions/',
         QuestionCreateAPIView.as_view(),
         name='question-create',
+    ),
+    path(
+        'questions/import/template/',
+        QuestionImportTemplateAPIView.as_view(),
+        name='question-import-template',
+    ),
+    path(
+        'questions/import/',
+        QuestionBulkImportAPIView.as_view(),
+        name='question-bulk-import',
     ),
     path(
         'questions/<int:question_id>/versions/',

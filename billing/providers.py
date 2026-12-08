@@ -96,8 +96,8 @@ class MidtransSnapProvider(BasePaymentProvider):
 
         auth_token = base64.b64encode(f'{server_key}:'.encode()).decode()
         customer_name = order.user.username
-        if hasattr(order.user, 'participant_profile') and order.user.participant_profile.full_name:
-            customer_name = order.user.participant_profile.full_name
+        if hasattr(order.user, 'profile') and order.user.profile.full_name:
+            customer_name = order.user.profile.full_name
 
         payload = {
             'transaction_details': {

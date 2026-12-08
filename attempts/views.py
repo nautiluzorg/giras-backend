@@ -1,5 +1,8 @@
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
-from drf_spectacular.utils import extend_schema
+from django.utils.text import slugify
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -15,6 +18,7 @@ from config.permissions import (
 from config.tasks import dispatch_background_task, is_async_mode_enabled
 from exams.models import AssessmentRevision, Exam
 
+from .export_service import build_exam_scores_csv
 from .models import AssessmentAnalysisRun, Attempt, AttemptResponse, AttemptScore
 from .serializers import (
     AssessmentAnalysisRunSerializer,
@@ -467,3 +471,31 @@ class CTTAnalysisRunDetailAPIView(APIView):
             AssessmentAnalysisRunSerializer(run).data,
             status=status.HTTP_200_OK,
         )
+
+
+class ExamScoresExportCSVAPIView(APIView):
+    permission_classes = [IsInternalStaff]
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name='revision_id',
+                type=int,
+                required=False,
+                description='Filter rekap nilai berdasarkan ID assessment revision tertentu.',
+            ),
+        ],
+        responses={200: OpenApiTypes.BINARY},
+    )
+    def get(self, request, exam_id):
+        exam = get_object_or_404(Exam, pk=exam_id)
+        revision_raw = request.query_params.get('revision_id', '').strip()
+        revision_id = int(revision_raw) if revision_raw.isdigit() else None
+
+        csv_content = build_exam_scores_csv(exam=exam, revision_id=revision_id)
+        safe_name = slugify(exam.title)[:60] or f'exam-{exam.id}'
+        response = HttpResponse(csv_content, content_type='text/csv; charset=utf-8')
+        response['Content-Disposition'] = (
+            f'attachment; filename="rekap_nilai_{safe_name}.csv"'
+        )
+        return response

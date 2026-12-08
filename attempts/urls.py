@@ -6,6 +6,7 @@ from .views import (
     AttemptResultAPIView,
     CreateCTTAnalysisRunAPIView,
     CTTAnalysisRunDetailAPIView,
+    ExamScoresExportCSVAPIView,
     GradeAttemptResponseAPIView,
     MyAttemptHistoryAPIView,
     SaveAttemptResponseAPIView,
@@ -23,6 +24,11 @@ urlpatterns = [
         'exams/<int:exam_id>/start/',
         StartAttemptAPIView.as_view(),
         name='start-attempt',
+    ),
+    path(
+        'exams/<int:exam_id>/export-csv/',
+        ExamScoresExportCSVAPIView.as_view(),
+        name='exam-scores-export-csv',
     ),
     path(
         '<int:attempt_id>/',
