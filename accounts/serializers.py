@@ -75,7 +75,7 @@ class RegisterParticipantInputSerializer(serializers.Serializer):
     target_assessment = serializers.ChoiceField(
         choices=ParticipantProfile.TargetAssessment.choices,
         required=False,
-        default=ParticipantProfile.TargetAssessment.CPNS,
+        default=ParticipantProfile.TargetAssessment.GENERAL,
     )
     province = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
     city = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')

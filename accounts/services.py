@@ -75,7 +75,7 @@ def register_participant(
     privacy_consent: bool,
     username: str | None = None,
     phone_number: str = '',
-    target_assessment: str = ParticipantProfile.TargetAssessment.CPNS,
+    target_assessment: str = ParticipantProfile.TargetAssessment.GENERAL,
     province: str = '',
     city: str = '',
     institution_name: str = '',
