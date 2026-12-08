@@ -18,6 +18,7 @@ from exams.models import Exam
 from exams.services import get_active_revision
 
 from .import_service import bulk_import_questions, generate_import_template_csv
+from .media_service import upload_question_image_as_webp
 from .models import AIGenerationRun, Question, QuestionVersion
 from .serializers import (
     AIGenerationRequestSerializer,
@@ -500,3 +501,33 @@ class QuestionBulkImportAPIView(APIView):
         )
         http_status = status.HTTP_200_OK if result['dry_run'] else status.HTTP_201_CREATED
         return Response(QuestionBulkImportResponseSerializer(result).data, status=http_status)
+
+
+class QuestionMediaUploadInputSerializer(serializers.Serializer):
+    file = serializers.ImageField()
+
+
+class QuestionMediaUploadResponseSerializer(serializers.Serializer):
+    url = serializers.CharField()
+    path = serializers.CharField()
+    width = serializers.IntegerField()
+    height = serializers.IntegerField()
+    size_bytes = serializers.IntegerField()
+    format = serializers.CharField()
+
+
+class QuestionMediaUploadAPIView(APIView):
+    permission_classes = [IsAuthorOrAdmin]
+    parser_classes = [MultiPartParser, FormParser]
+
+    @extend_schema(
+        request=QuestionMediaUploadInputSerializer,
+        responses={201: QuestionMediaUploadResponseSerializer},
+    )
+    def post(self, request):
+        uploaded = request.FILES.get('file')
+        result = upload_question_image_as_webp(uploaded_file=uploaded, request=request)
+        return Response(
+            QuestionMediaUploadResponseSerializer(result).data,
+            status=status.HTTP_201_CREATED,
+        )

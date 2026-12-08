@@ -1,6 +1,11 @@
 from django.urls import path
 
 from .views import (
+    AdminAnalyticsAPIView,
+    AdminBatchVoucherCreateAPIView,
+    AdminPackageDetailAPIView,
+    AdminPackageListCreateAPIView,
+    AdminVoucherListCreateAPIView,
     MidtransWebhookAPIView,
     OrderApproveAPIView,
     OrderCancelAPIView,
@@ -39,5 +44,30 @@ urlpatterns = [
         'webhooks/midtrans/',
         MidtransWebhookAPIView.as_view(),
         name='billing-webhook-midtrans',
+    ),
+    path(
+        'admin/packages/',
+        AdminPackageListCreateAPIView.as_view(),
+        name='billing-admin-package-list-create',
+    ),
+    path(
+        'admin/packages/<int:package_id>/',
+        AdminPackageDetailAPIView.as_view(),
+        name='billing-admin-package-detail',
+    ),
+    path(
+        'admin/vouchers/',
+        AdminVoucherListCreateAPIView.as_view(),
+        name='billing-admin-voucher-list-create',
+    ),
+    path(
+        'admin/vouchers/batch/',
+        AdminBatchVoucherCreateAPIView.as_view(),
+        name='billing-admin-voucher-batch',
+    ),
+    path(
+        'admin/analytics/',
+        AdminAnalyticsAPIView.as_view(),
+        name='billing-admin-analytics',
     ),
 ]

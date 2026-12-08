@@ -8,9 +8,15 @@ from rest_framework.views import APIView
 
 from config.permissions import IsAdminRole, is_admin_user
 
-from .models import Order, TryoutPackage
+from .admin_services import build_admin_analytics, generate_voucher_batch
+from .models import Order, TryoutPackage, Voucher
 from .serializers import (
+    AdminAnalyticsResponseSerializer,
+    AdminBatchVoucherInputSerializer,
+    AdminBatchVoucherResponseSerializer,
     AdminOrderActionInputSerializer,
+    AdminTryoutPackageWriteSerializer,
+    AdminVoucherSerializer,
     ConfirmTransferInputSerializer,
     CreateOrderInputSerializer,
     MidtransWebhookResponseSerializer,
@@ -261,3 +267,105 @@ class MidtransWebhookAPIView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
         return Response({'detail': 'Webhook processed.'}, status=status.HTTP_200_OK)
+
+
+class AdminPackageListCreateAPIView(APIView):
+    permission_classes = [IsAdminRole]
+
+    @extend_schema(responses={200: TryoutPackageSerializer(many=True)})
+    def get(self, request):
+        qs = (
+            TryoutPackage.objects.all()
+            .select_related('category')
+            .prefetch_related('exams', 'exams__category')
+        )
+        return Response(TryoutPackageSerializer(qs, many=True, context={'request': request}).data)
+
+    @extend_schema(
+        request=AdminTryoutPackageWriteSerializer,
+        responses={201: TryoutPackageSerializer},
+    )
+    def post(self, request):
+        serializer = AdminTryoutPackageWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        package = serializer.save()
+        return Response(
+            TryoutPackageSerializer(package, context={'request': request}).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class AdminPackageDetailAPIView(APIView):
+    permission_classes = [IsAdminRole]
+
+    @extend_schema(
+        request=AdminTryoutPackageWriteSerializer,
+        responses={200: TryoutPackageSerializer},
+    )
+    def patch(self, request, package_id):
+        package = get_object_or_404(TryoutPackage, pk=package_id)
+        serializer = AdminTryoutPackageWriteSerializer(package, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = serializer.save()
+        return Response(TryoutPackageSerializer(updated, context={'request': request}).data)
+
+
+class AdminVoucherListCreateAPIView(APIView):
+    permission_classes = [IsAdminRole]
+
+    @extend_schema(responses={200: AdminVoucherSerializer(many=True)})
+    def get(self, request):
+        qs = Voucher.objects.select_related('package').all()[:200]
+        return Response(AdminVoucherSerializer(qs, many=True).data)
+
+    @extend_schema(
+        request=AdminVoucherSerializer,
+        responses={201: AdminVoucherSerializer},
+    )
+    def post(self, request):
+        serializer = AdminVoucherSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        voucher = serializer.save(created_by=request.user)
+        return Response(AdminVoucherSerializer(voucher).data, status=status.HTTP_201_CREATED)
+
+
+class AdminBatchVoucherCreateAPIView(APIView):
+    permission_classes = [IsAdminRole]
+
+    @extend_schema(
+        request=AdminBatchVoucherInputSerializer,
+        responses={201: AdminBatchVoucherResponseSerializer},
+    )
+    def post(self, request):
+        serializer = AdminBatchVoucherInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        package = None
+        if data.get('package_id'):
+            package = get_object_or_404(TryoutPackage, pk=data['package_id'])
+        created = generate_voucher_batch(
+            prefix=data['prefix'],
+            quantity=data['quantity'],
+            discount_type=data['discount_type'],
+            discount_value=data['discount_value'],
+            package=package,
+            max_uses_per_code=data['max_uses_per_code'],
+            valid_until=data.get('valid_until'),
+            description=data.get('description', ''),
+            created_by=request.user,
+        )
+        return Response(
+            AdminBatchVoucherResponseSerializer({
+                'created_count': len(created),
+                'vouchers': created,
+            }).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class AdminAnalyticsAPIView(APIView):
+    permission_classes = [IsAdminRole]
+
+    @extend_schema(responses={200: AdminAnalyticsResponseSerializer})
+    def get(self, request):
+        return Response(AdminAnalyticsResponseSerializer(build_admin_analytics()).data)

@@ -37,6 +37,7 @@ class TryoutPackageSerializer(serializers.ModelSerializer):
             'price_idr',
             'original_price_idr',
             'duration_days',
+            'is_active',
             'is_free',
             'is_featured',
             'exam_count',
@@ -153,3 +154,82 @@ class OrderSerializer(serializers.ModelSerializer):
 
 class MidtransWebhookResponseSerializer(serializers.Serializer):
     detail = serializers.CharField()
+
+
+class AdminTryoutPackageWriteSerializer(serializers.ModelSerializer):
+    exam_ids = serializers.PrimaryKeyRelatedField(
+        source='exams',
+        queryset=Exam.objects.all(),
+        many=True,
+        required=False,
+    )
+
+    class Meta:
+        model = TryoutPackage
+        fields = [
+            'id',
+            'code',
+            'slug',
+            'title',
+            'subtitle',
+            'description',
+            'category',
+            'badge',
+            'highlights',
+            'price_idr',
+            'original_price_idr',
+            'duration_days',
+            'is_active',
+            'is_featured',
+            'display_order',
+            'exam_ids',
+        ]
+        read_only_fields = ['id']
+
+
+class AdminVoucherSerializer(serializers.ModelSerializer):
+    package_title = serializers.CharField(source='package.title', read_only=True, default='Semua Paket')
+
+    class Meta:
+        model = Voucher
+        fields = [
+            'id',
+            'code',
+            'description',
+            'discount_type',
+            'discount_value',
+            'package',
+            'package_title',
+            'max_uses',
+            'used_count',
+            'valid_from',
+            'valid_until',
+            'is_active',
+            'created_at',
+        ]
+        read_only_fields = ['id', 'used_count', 'created_at']
+
+
+class AdminBatchVoucherInputSerializer(serializers.Serializer):
+    prefix = serializers.CharField(max_length=25)
+    quantity = serializers.IntegerField(min_value=1, max_value=500)
+    discount_type = serializers.ChoiceField(
+        choices=Voucher.DiscountType.choices,
+        default=Voucher.DiscountType.FREE_ACCESS,
+    )
+    discount_value = serializers.IntegerField(min_value=0, default=100)
+    package_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    max_uses_per_code = serializers.IntegerField(min_value=0, default=1)
+    valid_until = serializers.DateTimeField(required=False, allow_null=True)
+    description = serializers.CharField(max_length=200, required=False, allow_blank=True, default='')
+
+
+class AdminBatchVoucherResponseSerializer(serializers.Serializer):
+    created_count = serializers.IntegerField()
+    vouchers = AdminVoucherSerializer(many=True)
+
+
+class AdminAnalyticsResponseSerializer(serializers.Serializer):
+    users = serializers.DictField()
+    revenue = serializers.DictField()
+    assessments = serializers.DictField()

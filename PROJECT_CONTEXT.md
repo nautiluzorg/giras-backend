@@ -1,183 +1,133 @@
 # GIRAS Backend - Project Context
 
-Catatan konteks terakhir project agar pekerjaan dapat dilanjutkan pada sesi berikutnya.
+Catatan konteks terkini project agar pekerjaan, deployment, dan pengembangan lanjutan dapat langsung dilanjutkan pada sesi berikutnya.
 
-Tanggal catatan terakhir: 2026-12-06
-Branch: `main`
-Root project: `/home/androidlinux/PROJECT GIRAS/giras-backend`
+- **Tanggal catatan terakhir**: 2026-12-08
+- **Branch**: `main`
+- **Root backend**: `/home/androidlinux/PROJECT GIRAS/giras-backend`
+- **Sibling frontend**: `/home/androidlinux/PROJECT GIRAS/giras-frontend`
+- **Target utama produk**: Platform tryout & asesmen digital Indonesia untuk **CPNS (SKD TWK/TIU/TKP)**, **UTBK-SNBT**, **Sekolah Kedinasan**, dan **Sekolah (SD, SMP, SMA/SMK)**.
 
-## Ringkasan project
+---
 
-GIRAS Backend adalah backend platform online assessment digital berbasis Django 6.1 dan Django REST Framework.
+## Ringkasan Arsitektur (Modular Monolith Django 6.1 + DRF + MySQL 8.0)
 
-Domain utama:
+- **`config`**: JWT auth (fleksibel username/email), RBAC 4 role (`Participant`, `Author`, `Reviewer`, `Admin`), rate throttling, OpenAPI 3 (`drf-spectacular`), pluggable background tasks, WhiteNoise staticfiles, Redis cache opsional, structured logging, security hardening produksi, serta health & readiness probes (`/api/health/`, `/api/health/ready/`).
+- **`accounts`**: Registrasi publik peserta (`ParticipantProfile` — nama lengkap, WhatsApp, target ujian, domisili, instansi), verifikasi email, lupa/reset password, ubah password, edit profil, serta penonaktifan & anonimisasi akun sesuai **UU No. 27 Tahun 2022 (UU PDP)**.
+- **`billing`**: Katalog paket tryout dinamis (`TryoutPackage`), sistem `Voucher` (`PERCENT`, `FIXED_IDR`, `FREE_ACCESS` B2B sekolah/bimbel), `Order` + `PaymentWebhookEvent`, **Pluggable Payment Provider** (`ManualTransferProvider` aktif default tanpa akun PG + `MidtransSnapProvider` dengan verifikasi webhook SHA-512 siap colok), Admin CRUD paket, generator batch kode sekolah (1–500 kode unik), dan Executive Business Analytics.
+- **`questions`**: Bank soal berversi (`QuestionVersion` SSoT), kategori/mapel/topik/kompetensi, wacana stimulus bersama (`QuestionStimulus`), bobot opsi TKP (1–5), media URL, upload gambar otomatis kompres **WebP** (Pillow), bulk import soal **CSV & Excel (`.xlsx`)** + template CSV, review manual ber-rubrik, audit trail, dan AI Question Generator (Google Gemini).
+- **`exams`**: Manajemen ujian, kebijakan waktu/kuota/acak soal & opsi, enrollment akses (`ExamEnrollment`), kebijakan integritas anti-curang (`require_fullscreen`, `disable_copy_paste`, `max_violations`, `auto_submit_on_violation`), blueprint, immutable `AssessmentRevision` + snapshot subtest/stimulus/soal/opsi, leaderboard per ujian, dan command `seed_demo`.
+- **`attempts`**: Pengerjaan CAT peserta (single choice, multi-select partial, TKP option-score, short answer & numerical auto-grade, essay manual grading), timer & auto-expire, skor total & skor per subtest + passing grade, riwayat attempt peserta, **proctoring ringan** (`AttemptProctoringEvent`, deteksi sesi ganda & auto-submit pelanggaran), **Export Rekap Nilai CSV** (Excel UTF-8 BOM + subtest dinamis + pelanggaran), dan analisis psikometri **CTT** (KR-20 & Cronbach's Alpha).
 
-- `config`: JWT auth, RBAC (4 role), throttling, OpenAPI/Swagger (`drf-spectacular`), pluggable background task runner, production security hardening, structured logging, dan health check (`/api/health/`).
-- `questions`: bank soal, metadata, authoring & versioning manual, review manual, audit, dan AI-generated question workflow (Google AI Studio / Gemini).
-- `exams`: exam CRUD, blueprint & generator draft revision otomatis, publish revision service, dan immutable assessment snapshot dengan model/admin immutability guard.
-- `attempts`: pengerjaan peserta (single choice, multiple choice, essay/non-objective), deadline/expiration, manual grading, objective & partial scoring, dan API analisis statistik CTT (KR-20 & Cronbach's Alpha).
+---
 
-Arsitektur yang dipilih adalah modular monolith Django.
-
-## Struktur project saat ini
-
-```text
-.github/workflows/
-  ci.yml                GitHub Actions CI (ruff, check, migrations, OpenAPI, tests di MySQL)
-
-config/
-  settings.py           Konfigurasi Django, MySQL, CORS, JWT, DRF, Swagger, security & logging via python-dotenv
-  urls.py               Routing utama API, OpenAPI/Swagger, auth, health check, dan admin
-  auth_views.py         JWT obtain/refresh (throttled) & /api/auth/me/
-  permissions.py        RBAC groups (Participant, Author, Reviewer, Admin) & attempt ownership check
-  throttles.py          LoginRateThrottle & AIGenerationRateThrottle
-  tasks.py              Pluggable async background task dispatcher (sync / thread)
-  health_views.py       GET /api/health/ (DB connectivity check)
-  asgi.py
-  wsgi.py
-
-questions/
-  models.py             Bank soal, metadata, versioning (SSoT via QuestionVersion + sync_from_version), review, audit, AI runs
-  serializers.py        Snapshot delivery, authoring CRUD, AI generation, dan review workflow
-  views.py
-  urls.py
-  admin.py
-  services/
-    ai_generation.py    Validasi ketat (boolean, duplikat opsi, TRUE_FALSE), normalisasi, dan import idempotent DRAFT
-    authoring.py        Create manual question, edit DRAFT/REVISION_REQUIRED, dan branch versi baru (v2+)
-    review.py           State machine review manual, status history, audit log, dan SSoT sync saat publish
-    providers/
-      prompts.py        System prompt berversi (question-generation-v1)
-      google_ai_studio.py Adapter Google Gemini API (sync 201 & async 202) dengan Pydantic structured output
-  migrations/
-  tests.py
-
-exams/
-  models.py             Exam, blueprint, revision, immutable snapshot (+ model immutability guard)
-  services.py           publish_assessment_revision, get_active_revision, create_draft_revision_from_blueprint
-  serializers.py
-  views.py              Exam CRUD, revision list/create (manual/blueprint), dan publish revision
-  urls.py
-  admin.py
-  management/commands/
-    setup_roles.py      Management command untuk inisialisasi group RBAC default
-  migrations/
-  tests.py
-
-attempts/
-  models.py             Attempt (+ expires_at & index), AttemptResponse (+ selected_options & manual grading audit), AttemptScore, CTT models
-  services.py           Start/expire/save/submit attempt, multi-choice & manual grading, scoring, dan CTT (KR-20 & Cronbach's Alpha)
-  serializers.py
-  views.py              Alur peserta end-to-end, manual grading, dan API CTT analysis (sync 201 & async 202)
-  urls.py
-  admin.py
-  migrations/
-  tests.py
-
-.env                    Konfigurasi lokal (di-ignore git)
-.env.example            Template environment variable (terlacak git)
-pyproject.toml          Konfigurasi linter ruff
-requirements.txt
-manage.py
-PROJECT_CONTEXT.md
-```
-
-## Autentikasi & RBAC
-
-- **Autentikasi**: JWT Bearer Token (`POST /api/auth/token/`, `POST /api/auth/token/refresh/`, `GET /api/auth/me/`).
-- **4 Role RBAC** (inisialisasi via `myvenv/bin/python manage.py setup_roles`):
-  - `Participant`: melihat exam aktif dan mengerjakan/melihat `Attempt` miliknya sendiri (akses attempt peserta lain → `403 Forbidden`; akses preview `/api/exams/<id>/questions/` → `403 Forbidden`).
-  - `Author`: authoring soal manual, edit `DRAFT`/`REVISION_REQUIRED`, branch versi baru, AI generation (throttled), submit review, dan akses baca internal.
-  - `Reviewer`: review soal (rubrik skor 1–5), approve/reject, publish/retire soal, manual grading jawaban peserta, dan akses baca internal.
-  - `Admin` / `is_superuser`: akses penuh termasuk CRUD exam, buat/publish `AssessmentRevision`, dan memicu `AssessmentAnalysisRun` (CTT).
-
-## Daftar lengkap API saat ini
-
-### Health, Docs & Auth
+## Struktur Direktori Utama
 
 ```text
-GET  /api/health/                           (AllowAny - cek konektivitas database)
-GET  /api/schema/                           (OpenAPI 3 schema)
-GET  /api/docs/                             (Swagger UI)
-GET  /api/redoc/                            (ReDoc UI)
-POST /api/auth/token/                       (JWT login, throttled)
-POST /api/auth/token/refresh/               (JWT refresh, throttled)
-GET  /api/auth/me/                          (Profil user + daftar role)
+.github/workflows/ci.yml        CI GitHub Actions (MySQL 8.0, ruff, check, migrations, OpenAPI, tests)
+Dockerfile                      Multi-stage Python 3.12 non-root image + HEALTHCHECK
+docker-compose.prod.yml         Stack produksi: MySQL 8.0 + Redis 7 + Backend Gunicorn + Frontend Nginx
+gunicorn.conf.py                Konfigurasi Gunicorn produksi (gthread, max_requests + jitter)
+docker/entrypoint.sh            Collectstatic, migrasi opsional, jalankan Gunicorn
+scripts/backup_mysql.sh         Backup MySQL terkompresi gzip + retensi otomatis (siap cron harian)
+docs/DEPLOYMENT.md              Panduan deploy VPS Indonesia, HTTPS/Caddy, .env.prod & backup cron
+
+config/                         Settings, URLs, JWT auth views, RBAC permissions, health & readiness probes
+accounts/                       Public auth lifecycle, ParticipantProfile, email verify, reset password, UU PDP
+billing/                        TryoutPackage, Voucher, Order, Manual/Midtrans providers, Admin CRUD & Analytics
+questions/                      Bank soal, AI generation, review workflow, CSV/XLSX bulk import, WebP media upload
+exams/                          Exam CRUD, policies, enrollment, blueprints, immutable snapshots, leaderboard, seed_demo
+attempts/                       CAT attempt engine, scoring, CTT analysis, proctoring audit, Excel CSV export
 ```
 
-### Exams & Revisions
+---
 
+## Status Paket Launch (Terselesaikan)
+
+1. **Tahap 0–6 & Assessment Fase A–C**: Fondasi RBAC, bank soal berversi, AI generator, immutable snapshot, CTT, subtest TWK/TIU/TKP, bobot opsi 1–5, stimulus bersama, auto-grade numerik/isian, history, dan leaderboard.
+2. **Paket Launch #1 (Public Auth & UU PDP)**: Registrasi publik, login username/email, verifikasi email, reset password, profil peserta, dan anonimisasi akun UU PDP.
+3. **Paket Launch #2 (Performa & Ketahanan CBT)**: Offline auto-save queue, KaTeX math rendering, kompresi aset WebP, dan `React.lazy` code splitting (frontend).
+4. **Paket Launch #3 (Production Ops & DevOps)**: WhiteNoise, MySQL `utf8mb4` + pooling, Redis cache opsional, timezone WIB (`Asia/Jakarta`), `/api/health/ready/`, Dockerfile, `docker-compose.prod.yml`, backup script, dan `docs/DEPLOYMENT.md`.
+5. **Paket Launch #4 (Monetisasi Fleksibel Tanpa Akun PG)**: Katalog paket dinamis, voucher diskon & kode akses sekolah 100%, transfer manual/QRIS statis + approval admin, serta adapter & webhook Midtrans SHA-512 siap pakai.
+6. **Paket Launch #5 (Operasional Konten & Sekolah)**: Bulk import soal CSV/Excel `.xlsx` + template CSV + dry run, export rekap nilai peserta CSV Excel-ready per ujian & subtest, dan cetak rapor PDF di frontend.
+7. **Paket Launch #6 (Integritas Ujian & Anti-Curang CBT)**: Kebijakan fullscreen/copy-paste/max_violations di `Exam`, `AttemptProctoringEvent`, deteksi sesi ganda, auto-submit pelanggaran, audit proctoring staff, dan kolom pelanggaran di CSV.
+8. **Paket Launch #7 (Zero-Django-Admin Ops & WebP Upload)**: Upload gambar soal otomatis WebP (`/api/questions/media/upload/`), Admin CRUD paket, generator batch 1–500 kode sekolah, dan Executive Business Analytics API.
+
+---
+
+## Ringkasan Endpoint API Utama
+
+### Health, Docs & Auth (`/api/auth/`)
 ```text
-GET  /api/exams/                            (IsAuthenticated - active exams)
-POST /api/exams/                            (IsAdminRole)
-GET  /api/exams/<id>/                       (IsAuthenticated - active exam)
-PATCH/PUT /api/exams/<id>/                  (IsAdminRole)
-GET  /api/exams/<exam_id>/revisions/        (IsInternalStaff)
-POST /api/exams/<exam_id>/revisions/        (IsAdminRole - draft manual atau dari blueprint_id)
-POST /api/exams/revisions/<id>/publish/     (IsAdminRole - freeze snapshot & retire revision lama)
-GET  /api/exams/<exam_id>/questions/        (IsInternalStaff - preview snapshot tanpa kunci jawaban)
+GET  /api/health/                                 Liveness & cek DB
+GET  /api/health/ready/                           Readiness (DB latency, cache, timezone, versi)
+GET  /api/schema/ | /api/docs/ | /api/redoc/      OpenAPI 3 & Swagger UI
+POST /api/auth/register/                          Registrasi publik Participant (+ UU PDP consent)
+POST /api/auth/token/ | /api/auth/token/refresh/  JWT login (username atau email)
+GET/PATCH /api/auth/me/                           Profil akun & ParticipantProfile
+POST /api/auth/verify-email/ | resend-verification/
+POST /api/auth/password-reset/ | password-reset/confirm/
+POST /api/auth/change-password/ | deactivate-account/
 ```
 
-### Questions (Authoring, AI Generation & Review Workflow)
-
+### Billing, Paket, Voucher & Admin Analytics (`/api/billing/`)
 ```text
-POST /api/questions/                                (IsAuthorOrAdmin - buat soal manual v1 DRAFT)
-POST /api/questions/<question_id>/versions/         (IsAuthorOrAdmin - branch versi baru v2+ DRAFT)
-GET  /api/questions/versions/                       (IsInternalStaff - list & filter)
-GET  /api/questions/versions/<version_id>/          (IsInternalStaff - detail + options/reviews/history)
-PATCH/PUT /api/questions/versions/<version_id>/     (IsAuthorOrAdmin - edit khusus DRAFT/REVISION_REQUIRED)
-POST /api/questions/versions/<version_id>/submit-review/  (IsAuthorOrAdmin)
-POST /api/questions/versions/<version_id>/reviews/        (IsReviewerOrAdmin)
-POST /api/questions/versions/<version_id>/publish/        (IsReviewerOrAdmin)
-POST /api/questions/versions/<version_id>/retire/         (IsReviewerOrAdmin)
-POST /api/questions/ai-generation/                  (IsAuthorOrAdmin, throttled; 201 sync / 202 async)
-GET  /api/questions/ai-generation/<run_id>/         (IsInternalStaff - polling hasil & kandidat)
+GET  /api/billing/packages/ | /packages/<slug>/   Katalog paket publik (+ status is_owned)
+POST /api/billing/vouchers/validate/ | /redeem/   Cek diskon & klaim kode akses 100%
+GET/POST /api/billing/orders/                     Riwayat pesanan & checkout / klaim gratis
+POST /api/billing/orders/<inv>/confirm-transfer/  Peserta kirim referensi transfer manual
+POST /api/billing/orders/<inv>/approve/ | cancel/ Approval Admin (auto-enroll) & pembatalan
+POST /api/billing/webhooks/midtrans/              Webhook Midtrans terverifikasi SHA-512
+GET/POST /api/billing/admin/packages/             Admin CRUD paket (+ PATCH /<id>/)
+GET/POST /api/billing/admin/vouchers/ | /batch/   Admin voucher & generator batch kode sekolah
+GET  /api/billing/admin/analytics/                Executive business & assessment analytics
 ```
 
-### Attempts, Manual Grading & CTT Analysis
-
+### Bank Soal, Import & Media (`/api/questions/`)
 ```text
-POST     /api/attempts/exams/<exam_id>/start/                  (IsParticipantOrAdmin - 409 jika belum published)
-GET      /api/attempts/<attempt_id>/                           (Owner / Admin)
-GET      /api/attempts/<attempt_id>/questions/                 (Owner / Admin - snapshot + saved_response)
-POST/PUT /api/attempts/<attempt_id>/responses/                 (Owner / Admin - single/multi option & text)
-POST     /api/attempts/<attempt_id>/submit/                    (Owner / Admin - atomic submit/expire + scoring)
-GET      /api/attempts/<attempt_id>/result/                    (Owner / Admin - setelah SUBMITTED/EXPIRED)
-POST     /api/attempts/<attempt_id>/responses/<resp_id>/grade/ (IsReviewerOrAdmin - manual grading + rescore)
-POST     /api/attempts/revisions/<revision_id>/analysis-runs/  (IsAdminRole - 201 sync / 202 async CTT)
-GET      /api/attempts/analysis-runs/<run_id>/                 (IsInternalStaff - laporan CTT)
+POST /api/questions/                              Buat soal manual (+ media_url)
+POST /api/questions/media/upload/                 Upload gambar soal/stimulus (otomatis WebP)
+GET  /api/questions/import/template/              Unduh template CSV Excel-ready
+POST /api/questions/import/                       Bulk import soal (.csv / .xlsx, dry_run, auto_publish)
+POST /api/questions/ai-generation/                Generate soal AI (Gemini)
+GET/PATCH /api/questions/versions/<id>/           Review workflow (submit-review, reviews, publish, retire)
 ```
 
-## Status verifikasi terakhir
-
+### Ujian, Attempt, Proctoring, Export & CTT (`/api/exams/`, `/api/attempts/`)
 ```text
-ruff check .                                  All checks passed (0 errors)
-manage.py check                               OK (0 issues)
-manage.py makemigrations --check --dry-run    No changes detected
-manage.py spectacular --validate              0 errors, 0 warnings
-manage.py test --noinput                      32 tests passed (termasuk concurrency TransactionTestCase)
+GET/POST /api/exams/ | /exams/<id>/revisions/     Exam CRUD, snapshot revisions & publish
+GET  /api/exams/<id>/leaderboard/                 Peringkat ujian
+GET  /api/attempts/me/                            Riwayat attempt peserta
+POST /api/attempts/exams/<id>/start/              Mulai sesi ujian
+GET  /api/attempts/<id>/questions/ | /result/     Ambil snapshot soal & hasil skor + subtest
+PUT  /api/attempts/<id>/responses/ | POST /submit/ Simpan jawaban & submit ujian
+POST/GET /api/attempts/<id>/proctoring-events/    Log integritas & auto-submit batas pelanggaran
+GET  /api/attempts/exams/<id>/proctoring-summary/ Audit pelanggaran per ujian (Staff)
+GET  /api/attempts/exams/<id>/export-csv/         Export rekap nilai Excel CSV (+ subtest & pelanggaran)
+POST /api/attempts/revisions/<id>/analysis-runs/  Analisis statistik CTT
 ```
 
-Command verifikasi lengkap:
+---
+
+## Perintah Penting (Lokal)
 
 ```bash
-cd "/home/androidlinux/PROJECT GIRAS/giras-backend"
+# Migrasi & seed demo lokal (akun password: password123 + paket & voucher GIRAS50, SEKOLAHGRATIS)
+myvenv/bin/python manage.py migrate
+myvenv/bin/python manage.py seed_demo
+
+# Verifikasi lengkap (lint, system check, deploy check, OpenAPI, seluruh 50 unit test)
 myvenv/bin/ruff check .
 myvenv/bin/python manage.py check
 myvenv/bin/python manage.py makemigrations --check --dry-run
 myvenv/bin/python manage.py spectacular --validate --file /dev/null
-myvenv/bin/python manage.py test --noinput --verbosity=2
+myvenv/bin/python manage.py test --noinput
+
+# Jalankan server lokal
+myvenv/bin/python manage.py runserver 0.0.0.0:8000
 ```
 
-Menjalankan production WSGI server (contoh):
-
-```bash
-myvenv/bin/gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3
-```
-
-## Catatan operasional sebelum deploy production
-
-- Rotasi password MySQL lama yang sempat ada di commit awal (`origin/main`) sebelum deploy ke server publik/staging.
-- Isi `DJANGO_DEBUG=False`, `DJANGO_SECRET_KEY` kuat, `DJANGO_ALLOWED_HOSTS` domain produksi, dan `GEMINI_API_KEY` di environment server.
-- Jalankan `python manage.py migrate` dan `python manage.py setup_roles` pada environment baru.
-- Jika volume batch AI/CTT sangat tinggi pada multi-worker production, ganti implementasi di `config/tasks.py` dengan broker task queue eksternal (mis. Celery + Redis) tanpa perlu mengubah kontrak endpoint (`202 Accepted` + polling `GET`).
+## Pekerjaan Berikutnya (Opsional — Paket Launch #8)
+- SEO publik (`robots.txt`, `sitemap.xml`, meta OpenGraph dinamis untuk share WhatsApp/Google).
+- PWA (`manifest.webmanifest` + installable di HP Android Indonesia).
+- Caching Redis untuk katalog & leaderboard + skrip stress-test simulasi Tryout Akbar serentak.
