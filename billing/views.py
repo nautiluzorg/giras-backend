@@ -1,3 +1,4 @@
+from django.core.cache import cache
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -6,6 +7,10 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from config.cache_utils import (
+    get_public_catalog_cache_key,
+    invalidate_public_catalog_cache,
+)
 from config.permissions import IsAdminRole, is_admin_user
 
 from .admin_services import build_admin_analytics, generate_voucher_batch
@@ -49,17 +54,28 @@ class PackageListAPIView(APIView):
         responses={200: TryoutPackageSerializer(many=True)},
     )
     def get(self, request):
+        category = request.query_params.get('category', '').strip()
+        search = request.query_params.get('search', '').strip()
+        pricing = request.query_params.get('pricing', '').strip().lower()
+
+        is_anonymous = not (request.user and request.user.is_authenticated)
+        cache_key = (
+            get_public_catalog_cache_key(category, search, pricing) if is_anonymous else None
+        )
+        if cache_key:
+            cached = cache.get(cache_key)
+            if cached is not None:
+                return Response(cached)
+
         qs = (
             TryoutPackage.objects.filter(is_active=True)
             .select_related('category')
             .prefetch_related('exams', 'exams__category')
         )
 
-        category = request.query_params.get('category', '').strip()
         if category:
             qs = qs.filter(Q(category__code__iexact=category) | Q(category__name__icontains=category))
 
-        search = request.query_params.get('search', '').strip()
         if search:
             qs = qs.filter(
                 Q(title__icontains=search)
@@ -68,14 +84,16 @@ class PackageListAPIView(APIView):
                 | Q(code__icontains=search)
             )
 
-        pricing = request.query_params.get('pricing', '').strip().lower()
         if pricing == 'free':
             qs = qs.filter(price_idr=0)
         elif pricing == 'paid':
             qs = qs.filter(price_idr__gt=0)
 
         serializer = TryoutPackageSerializer(qs, many=True, context={'request': request})
-        return Response(serializer.data)
+        data = serializer.data
+        if cache_key:
+            cache.set(cache_key, data, timeout=120)
+        return Response(data)
 
 
 class PackageDetailAPIView(APIView):
@@ -289,6 +307,7 @@ class AdminPackageListCreateAPIView(APIView):
         serializer = AdminTryoutPackageWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         package = serializer.save()
+        invalidate_public_catalog_cache()
         return Response(
             TryoutPackageSerializer(package, context={'request': request}).data,
             status=status.HTTP_201_CREATED,
@@ -307,6 +326,7 @@ class AdminPackageDetailAPIView(APIView):
         serializer = AdminTryoutPackageWriteSerializer(package, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         updated = serializer.save()
+        invalidate_public_catalog_cache()
         return Response(TryoutPackageSerializer(updated, context={'request': request}).data)
 
 

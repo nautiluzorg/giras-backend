@@ -1,4 +1,5 @@
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
@@ -7,6 +8,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from attempts.models import Attempt
+from config.cache_utils import get_leaderboard_cache_key
 from config.permissions import IsAdminRole, IsInternalStaff
 
 from .models import AssessmentBlueprint, AssessmentRevision, Exam
@@ -106,6 +108,11 @@ class ExamLeaderboardAPIView(APIView):
         exam = get_object_or_404(Exam, pk=exam_id, is_active=True)
         limit = min(100, max(1, int(request.query_params.get('limit', 50) or 50)))
 
+        cache_key = get_leaderboard_cache_key(exam.id, limit)
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return Response(cached)
+
         scored_attempts = (
             Attempt.objects
             .filter(
@@ -155,7 +162,9 @@ class ExamLeaderboardAPIView(APIView):
                 'finished_at': attempt.finished_at,
             })
 
-        return Response(ExamLeaderboardEntrySerializer(entries, many=True).data)
+        data = ExamLeaderboardEntrySerializer(entries, many=True).data
+        cache.set(cache_key, data, timeout=60)
+        return Response(data)
 
 
 class ExamRevisionListCreateAPIView(APIView):

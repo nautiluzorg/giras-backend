@@ -30,6 +30,7 @@ docker-compose.prod.yml         Stack produksi: MySQL 8.0 + Redis 7 + Backend Gu
 gunicorn.conf.py                Konfigurasi Gunicorn produksi (gthread, max_requests + jitter)
 docker/entrypoint.sh            Collectstatic, migrasi opsional, jalankan Gunicorn
 scripts/backup_mysql.sh         Backup MySQL terkompresi gzip + retensi otomatis (siap cron harian)
+scripts/load_test_tryout.py     CLI load-test konkuren (P50/P95/P99 & RPS) untuk uji Tryout Akbar
 docs/DEPLOYMENT.md              Panduan deploy VPS Indonesia, HTTPS/Caddy, .env.prod & backup cron
 
 config/                         Settings, URLs, JWT auth views, RBAC permissions, health & readiness probes
@@ -52,6 +53,7 @@ attempts/                       CAT attempt engine, scoring, CTT analysis, proct
 6. **Paket Launch #5 (Operasional Konten & Sekolah)**: Bulk import soal CSV/Excel `.xlsx` + template CSV + dry run, export rekap nilai peserta CSV Excel-ready per ujian & subtest, dan cetak rapor PDF di frontend.
 7. **Paket Launch #6 (Integritas Ujian & Anti-Curang CBT)**: Kebijakan fullscreen/copy-paste/max_violations di `Exam`, `AttemptProctoringEvent`, deteksi sesi ganda, auto-submit pelanggaran, audit proctoring staff, dan kolom pelanggaran di CSV.
 8. **Paket Launch #7 (Zero-Django-Admin Ops & WebP Upload)**: Upload gambar soal otomatis WebP (`/api/questions/media/upload/`), Admin CRUD paket, generator batch 1–500 kode sekolah, dan Executive Business Analytics API.
+9. **Paket Launch #8 (SEO, PWA Android & Skalabilitas Tryout Akbar)**: Caching berversi berbasis Redis/Django cache untuk katalog publik & leaderboard (`config/cache_utils.py`, invalidasi otomatis saat submit/update), CLI load-test `scripts/load_test_tryout.py`, serta SEO/OpenGraph, `robots.txt`, `sitemap.xml`, dan PWA installable (`manifest.webmanifest` + `sw.js`) di frontend.
 
 ---
 
@@ -116,18 +118,19 @@ POST /api/attempts/revisions/<id>/analysis-runs/  Analisis statistik CTT
 myvenv/bin/python manage.py migrate
 myvenv/bin/python manage.py seed_demo
 
-# Verifikasi lengkap (lint, system check, deploy check, OpenAPI, seluruh 50 unit test)
+# Verifikasi lengkap (lint, system check, deploy check, OpenAPI, seluruh 51 unit test)
 myvenv/bin/ruff check .
 myvenv/bin/python manage.py check
 myvenv/bin/python manage.py makemigrations --check --dry-run
 myvenv/bin/python manage.py spectacular --validate --file /dev/null
 myvenv/bin/python manage.py test --noinput
 
+# Uji beban konkuren lokal/staging sebelum Tryout Akbar
+myvenv/bin/python scripts/load_test_tryout.py --base-url http://127.0.0.1:8000 --users 50 --requests-per-user 4 --username peserta_demo --password password123
+
 # Jalankan server lokal
 myvenv/bin/python manage.py runserver 0.0.0.0:8000
 ```
 
-## Pekerjaan Berikutnya (Opsional — Paket Launch #8)
-- SEO publik (`robots.txt`, `sitemap.xml`, meta OpenGraph dinamis untuk share WhatsApp/Google).
-- PWA (`manifest.webmanifest` + installable di HP Android Indonesia).
-- Caching Redis untuk katalog & leaderboard + skrip stress-test simulasi Tryout Akbar serentak.
+## Status Kesiapan Go-Live
+Seluruh **Paket Launch #1 sampai #8** telah selesai dan terverifikasi. Sistem siap untuk uji coba end-to-end dan deployment ke server produksi Indonesia (lihat `docs/DEPLOYMENT.md`).

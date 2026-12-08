@@ -7,6 +7,7 @@ from math import sqrt
 from django.db import transaction
 from django.utils import timezone
 
+from config.cache_utils import invalidate_exam_leaderboard_cache
 from config.permissions import is_admin_user
 from exams.models import (
     AssessmentItemSnapshot,
@@ -294,6 +295,8 @@ def submit_attempt(attempt: Attempt) -> tuple[Attempt, AttemptScore]:
         submitted_at=locked_attempt.finished_at
     )
     score = score_attempt(locked_attempt)
+    exam_id = locked_attempt.exam_id
+    transaction.on_commit(lambda: invalidate_exam_leaderboard_cache(exam_id))
     return locked_attempt, score
 
 
@@ -341,6 +344,8 @@ def grade_attempt_response(
     )
 
     attempt_score = score_attempt(locked_attempt)
+    exam_id = locked_attempt.exam_id
+    transaction.on_commit(lambda: invalidate_exam_leaderboard_cache(exam_id))
     return locked_response, attempt_score
 
 
