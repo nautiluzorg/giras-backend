@@ -1,3 +1,6 @@
+import os
+
+from django.conf import settings
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
@@ -19,7 +22,13 @@ from exams.services import get_active_revision
 
 from .import_service import bulk_import_questions, generate_import_template_csv
 from .media_service import upload_question_image_as_webp
-from .models import AIGenerationRun, Question, QuestionVersion
+from .models import (
+    AIGenerationRun,
+    AssessmentCategory,
+    Question,
+    QuestionBank,
+    QuestionVersion,
+)
 from .serializers import (
     AIGenerationRequestSerializer,
     AIGenerationRunSerializer,
@@ -530,4 +539,48 @@ class QuestionMediaUploadAPIView(APIView):
         return Response(
             QuestionMediaUploadResponseSerializer(result).data,
             status=status.HTTP_201_CREATED,
+        )
+
+
+class QuestionMetadataItemSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    code = serializers.CharField()
+    name = serializers.CharField()
+
+
+class QuestionMetadataResponseSerializer(serializers.Serializer):
+    categories = QuestionMetadataItemSerializer(many=True)
+    question_banks = QuestionMetadataItemSerializer(many=True)
+    ai_configured = serializers.BooleanField()
+    ai_model = serializers.CharField()
+
+
+class QuestionMetadataAPIView(APIView):
+    permission_classes = [IsInternalStaff]
+
+    @extend_schema(responses={200: QuestionMetadataResponseSerializer})
+    def get(self, request):
+        categories = list(
+            AssessmentCategory.objects.filter(is_active=True)
+            .order_by('name')
+            .values('id', 'code', 'name')
+        )
+        question_banks = list(
+            QuestionBank.objects.filter(is_active=True)
+            .order_by('name')
+            .values('id', 'code', 'name')
+        )
+        api_key = getattr(settings, 'GEMINI_API_KEY', '') or os.getenv('GEMINI_API_KEY', '')
+        ai_model = (
+            getattr(settings, 'GEMINI_MODEL', '')
+            or os.getenv('GEMINI_MODEL', 'gemini-2.5-flash')
+        )
+        return Response(
+            QuestionMetadataResponseSerializer({
+                'categories': categories,
+                'question_banks': question_banks,
+                'ai_configured': bool(api_key),
+                'ai_model': ai_model,
+            }).data,
+            status=status.HTTP_200_OK,
         )

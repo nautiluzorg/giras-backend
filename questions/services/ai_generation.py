@@ -87,17 +87,36 @@ def normalize_question_payload(payload):
                 f'is_correct pada option #{index} harus berupa boolean (true/false).'
             )
 
+        raw_option_score = option.get('option_score')
+        normalized_option_score = None
+        if raw_option_score is not None and raw_option_score != '':
+            if isinstance(raw_option_score, bool) or not isinstance(raw_option_score, (int, float)):
+                raise AIGenerationValidationError(
+                    f'option_score pada option #{index} harus berupa angka.'
+                )
+            normalized_option_score = (
+                int(raw_option_score)
+                if float(raw_option_score).is_integer()
+                else round(float(raw_option_score), 3)
+            )
+
         normalized_options.append({
             'option_text': cleaned_option_text,
             'media_url': str(option.get('media_url', '') or '')[:500],
             'order': index,
             'is_correct': raw_is_correct,
-            'option_score': option.get('option_score'),
+            'option_score': normalized_option_score,
         })
 
-    has_weighted_options = bool(normalized_options) and all(
-        opt.get('option_score') is not None for opt in normalized_options
+    scored_options_count = sum(
+        1 for opt in normalized_options if opt.get('option_score') is not None
     )
+    if 0 < scored_options_count < len(normalized_options):
+        raise AIGenerationValidationError(
+            'Jika menggunakan bobot skor (option_score), seluruh opsi harus memiliki option_score.'
+        )
+
+    has_weighted_options = bool(normalized_options) and scored_options_count == len(normalized_options)
 
     if question_type in OBJECTIVE_TYPES:
         if len(normalized_options) < 2:
@@ -133,6 +152,7 @@ def normalize_question_payload(payload):
         'difficulty': difficulty,
         'language': str(payload.get('language', 'id') or 'id')[:10],
         'explanation': str(payload.get('explanation', '') or ''),
+        'expected_answer_text': str(payload.get('expected_answer_text', '') or '').strip(),
         'options': normalized_options,
     }
 
@@ -255,6 +275,7 @@ def import_candidate_as_draft(
         workflow_status=QuestionVersion.WorkflowStatus.DRAFT,
         question_text=payload['question_text'],
         explanation=payload['explanation'],
+        expected_answer_text=payload.get('expected_answer_text', ''),
         question_type=payload['question_type'],
         difficulty=payload['difficulty'],
         language=payload['language'],
@@ -267,8 +288,10 @@ def import_candidate_as_draft(
         QuestionVersionOption(
             version=version,
             option_text=option['option_text'],
+            media_url=option.get('media_url', ''),
             order=option['order'],
             is_correct=option['is_correct'],
+            option_score=option.get('option_score'),
         )
         for option in payload['options']
     ])

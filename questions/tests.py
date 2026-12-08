@@ -784,3 +784,111 @@ class AIGenerationProviderAndReviewWorkflowTests(TestCase):
         self.assertEqual(res.status_code, 202)
         self.assertEqual(res.data['status'], AIGenerationRun.Status.PENDING)
         self.assertEqual(mock_dispatch.call_count, 1)
+
+    def test_weighted_tkp_ai_generation_persists_option_scores_and_category(self):
+        from decimal import Decimal
+
+        category = AssessmentCategory.objects.create(code='CPNS-TEST', name='CPNS SKD')
+        batch = GeneratedQuestionBatchSchema(
+            questions=[
+                GeneratedQuestionSchema(
+                    question_text='Saat antrean pelayanan membludak, sikap Anda adalah...',
+                    question_type='SINGLE_CHOICE',
+                    difficulty='MEDIUM',
+                    language='id',
+                    explanation='Opsi terbaik mengutamakan pelayanan prima dan koordinasi tim.',
+                    options=[
+                        GeneratedOptionSchema(option_text='Menambah loket bersama tim', is_correct=True, option_score=5),
+                        GeneratedOptionSchema(option_text='Tetap melayani sesuai urutan', is_correct=False, option_score=4),
+                        GeneratedOptionSchema(option_text='Meminta warga menunggu sabar', is_correct=False, option_score=3),
+                        GeneratedOptionSchema(option_text='Melaporkan ke atasan saja', is_correct=False, option_score=2),
+                        GeneratedOptionSchema(option_text='Menutup loket lebih cepat', is_correct=False, option_score=1),
+                    ],
+                )
+            ]
+        )
+        fake_client = _FakeGeminiClient(
+            response=SimpleNamespace(parsed=batch, response_id='resp-tkp-1')
+        )
+        run = run_google_ai_generation(
+            {
+                'subject': 'Tes Karakteristik Pribadi (TKP)',
+                'topic': 'Pelayanan Publik',
+                'quantity': 1,
+                'question_type': 'SINGLE_CHOICE',
+                'option_count': 5,
+                'weighted_scoring': True,
+                'use_katex': False,
+                'exam_profile': 'CPNS_TKP',
+                'category_id': category.id,
+                'question_bank_id': self.bank.id,
+            },
+            created_by=self.author,
+            client=fake_client,
+        )
+        self.assertEqual(run.status, AIGenerationRun.Status.COMPLETED)
+        self.assertIn('Skoring Berbobot (Model TKP CPNS)', run.prompt_text)
+        self.assertIn('CPNS_TKP', run.prompt_text)
+
+        candidate = run.candidates.get()
+        self.assertEqual(candidate.status, AIGenerationCandidate.Status.IMPORTED)
+        version = candidate.question_version
+        self.assertEqual(version.category_id, category.id)
+        scores = list(version.options.order_by('order').values_list('option_score', flat=True))
+        self.assertEqual(
+            scores,
+            [Decimal('5.000'), Decimal('4.000'), Decimal('3.000'), Decimal('2.000'), Decimal('1.000')],
+        )
+        self.assertTrue(
+            QuestionBankItem.objects.filter(bank=self.bank, question=version.question).exists()
+        )
+
+    def test_partial_option_scores_are_rejected_and_weighted_non_single_choice_is_400(self):
+        run = AIGenerationRun.objects.create(
+            provider=AIGenerationRun.Provider.GOOGLE_AI_STUDIO,
+            model_name='gemini-test',
+        )
+        candidate = AIGenerationCandidate.objects.create(
+            generation_run=run,
+            candidate_number=1,
+            raw_payload={
+                'question_text': 'Soal TKP rusak sebagian',
+                'question_type': 'SINGLE_CHOICE',
+                'options': [
+                    {'option_text': 'Opsi A', 'is_correct': True, 'option_score': 5},
+                    {'option_text': 'Opsi B', 'is_correct': False, 'option_score': None},
+                ],
+            },
+        )
+        validate_generation_candidate(candidate)
+        candidate.refresh_from_db()
+        self.assertEqual(candidate.status, AIGenerationCandidate.Status.REJECTED)
+
+        res = self.client.post(
+            '/api/questions/ai-generation/',
+            data={
+                'subject': 'TKP',
+                'topic': 'Pelayanan',
+                'quantity': 1,
+                'question_type': 'ESSAY',
+                'weighted_scoring': True,
+            },
+            format='json',
+        )
+        self.assertEqual(res.status_code, 400)
+
+    @override_settings(GEMINI_API_KEY='secret-do-not-leak', GEMINI_MODEL='gemini-2.5-flash')
+    def test_question_metadata_endpoint_returns_safe_status_and_blocks_participants(self):
+        AssessmentCategory.objects.create(code='UTBK-META', name='UTBK-SNBT')
+        res = self.client.get('/api/questions/metadata/')
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.data['ai_configured'])
+        self.assertEqual(res.data['ai_model'], 'gemini-2.5-flash')
+        self.assertNotIn('secret-do-not-leak', str(res.data))
+        self.assertTrue(any(c['code'] == 'UTBK-META' for c in res.data['categories']))
+        self.assertTrue(any(b['code'] == 'BANK-AI' for b in res.data['question_banks']))
+
+        participant_client = APIClient()
+        participant_client.force_authenticate(user=self.participant)
+        forbidden = participant_client.get('/api/questions/metadata/')
+        self.assertEqual(forbidden.status_code, 403)

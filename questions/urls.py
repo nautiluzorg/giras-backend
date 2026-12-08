@@ -9,6 +9,7 @@ from .views import (
     QuestionCreateAPIView,
     QuestionImportTemplateAPIView,
     QuestionMediaUploadAPIView,
+    QuestionMetadataAPIView,
     QuestionVersionBranchAPIView,
     QuestionVersionDetailAPIView,
     QuestionVersionListAPIView,
@@ -37,6 +38,11 @@ urlpatterns = [
         'questions/import/',
         QuestionBulkImportAPIView.as_view(),
         name='question-bulk-import',
+    ),
+    path(
+        'questions/metadata/',
+        QuestionMetadataAPIView.as_view(),
+        name='question-metadata',
     ),
     path(
         'questions/media/upload/',

@@ -13,6 +13,7 @@ from .models import (
 )
 from .services.providers.prompts import (
     DEFAULT_PROMPT_TEMPLATE_VERSION,
+    EXAM_PROFILE_GUIDELINES,
     MAX_ADDITIONAL_INSTRUCTION_LENGTH,
     SYSTEM_PROMPTS,
 )
@@ -62,6 +63,15 @@ class AIGenerationRequestSerializer(serializers.Serializer):
         default=Question.Difficulty.MEDIUM,
     )
     language = serializers.CharField(max_length=10, default='id')
+    option_count = serializers.IntegerField(min_value=2, max_value=6, required=False, default=4)
+    weighted_scoring = serializers.BooleanField(required=False, default=False)
+    use_katex = serializers.BooleanField(required=False, default=False)
+    exam_profile = serializers.ChoiceField(
+        choices=[('', 'Umum')] + [(key, key) for key in EXAM_PROFILE_GUIDELINES.keys()],
+        required=False,
+        allow_blank=True,
+        default='',
+    )
     competency = serializers.CharField(max_length=250, required=False, allow_blank=True, default='')
     learning_objective = serializers.CharField(
         max_length=250,
@@ -89,6 +99,15 @@ class AIGenerationRequestSerializer(serializers.Serializer):
     cognitive_level_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     knowledge_dimension_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     question_bank_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+
+    def validate(self, attrs):
+        if attrs.get('weighted_scoring'):
+            if attrs.get('question_type') != Question.QuestionType.SINGLE_CHOICE:
+                raise serializers.ValidationError(
+                    {'weighted_scoring': 'Skoring berbobot (TKP 1-5) hanya mendukung tipe soal SINGLE_CHOICE.'}
+                )
+            attrs['option_count'] = 5
+        return attrs
 
 
 class AIGenerationCandidateSerializer(serializers.ModelSerializer):

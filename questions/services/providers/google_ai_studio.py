@@ -19,8 +19,12 @@ class AIProviderConfigurationError(AIProviderError):
 
 
 class GeneratedOptionSchema(BaseModel):
-    option_text: str = Field(..., description='Teks pilihan jawaban yang unik.')
-    is_correct: bool = Field(..., description='True jika opsi merupakan jawaban benar.')
+    option_text: str = Field(..., description='Teks pilihan jawaban yang unik tanpa prefix huruf A./B./dst.')
+    is_correct: bool = Field(..., description='True jika opsi merupakan jawaban benar atau skor tertinggi.')
+    option_score: float | None = Field(
+        default=None,
+        description='Bobot skor opsi khusus soal berbobot seperti TKP CPNS (1-5); isi null untuk soal biasa.',
+    )
 
 
 class GeneratedQuestionSchema(BaseModel):
@@ -28,7 +32,11 @@ class GeneratedQuestionSchema(BaseModel):
     question_type: str = Field(..., description='Tipe soal sesuai enum aplikasi.')
     difficulty: str = Field(default='MEDIUM', description='Tingkat kesulitan soal.')
     language: str = Field(default='id', description='Kode bahasa singkat, misalnya id atau en.')
-    explanation: str = Field(default='', description='Penjelasan singkat kunci jawaban.')
+    explanation: str = Field(default='', description='Penjelasan singkat kunci jawaban atau pembobotan.')
+    expected_answer_text: str = Field(
+        default='',
+        description='Kunci jawaban ringkas/angka eksak khusus tipe SHORT_ANSWER atau NUMERICAL.',
+    )
     options: list[GeneratedOptionSchema] = Field(default_factory=list)
 
 
