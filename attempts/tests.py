@@ -674,7 +674,10 @@ class AttemptLifecycleAndScoringTests(TestCase):
         # Participant history (/api/attempts/me/)
         history = self.client.get('/api/attempts/me/')
         self.assertEqual(history.status_code, 200)
-        self.assertTrue(any(row['id'] == a_id and row['score']['is_passed'] for row in history.data))
+        self.assertEqual(history.data['count'], 1)
+        self.assertTrue(
+            any(row['id'] == a_id and row['score']['is_passed'] for row in history.data['results'])
+        )
 
     def test_utbk_stimulus_numerical_autograde_shuffle_and_enrollment_policies(self):
         stimulus = QuestionStimulus.objects.create(

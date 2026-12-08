@@ -4,12 +4,17 @@ from django.conf import settings
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers, status
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from config.pagination import (
+    PAGINATION_OPENAPI_PARAMETERS,
+    paginate_response,
+    paginated_serializer_class,
+)
 from config.permissions import (
     IsAuthorOrAdmin,
     IsInternalStaff,
@@ -174,12 +179,29 @@ class AIGenerationRunDetailAPIView(APIView):
         return Response(AIGenerationRunSerializer(run).data, status=status.HTTP_200_OK)
 
 
+PaginatedQuestionVersionListSerializer = paginated_serializer_class(
+    QuestionVersionListSerializer,
+    'PaginatedQuestionVersionList',
+)
+
+
 class QuestionVersionListAPIView(APIView):
     permission_classes = [IsInternalStaff]
 
     @extend_schema(
         operation_id='question_versions_list',
-        responses=QuestionVersionListSerializer(many=True),
+        parameters=[
+            *PAGINATION_OPENAPI_PARAMETERS,
+            OpenApiParameter(name='workflow_status', type=str, required=False),
+            OpenApiParameter(name='question_type', type=str, required=False),
+            OpenApiParameter(name='difficulty', type=str, required=False),
+            OpenApiParameter(name='category_id', type=int, required=False),
+            OpenApiParameter(name='subject_id', type=int, required=False),
+            OpenApiParameter(name='topic_id', type=int, required=False),
+            OpenApiParameter(name='is_ai_generated', type=bool, required=False),
+            OpenApiParameter(name='search', type=str, required=False),
+        ],
+        responses=PaginatedQuestionVersionListSerializer,
     )
     def get(self, request):
         queryset = QuestionVersion.objects.prefetch_related('options').order_by('-created_at', '-id')
@@ -195,6 +217,10 @@ class QuestionVersionListAPIView(APIView):
         difficulty = request.query_params.get('difficulty')
         if difficulty:
             queryset = queryset.filter(difficulty=difficulty)
+
+        category_id = request.query_params.get('category_id')
+        if category_id and category_id.isdigit():
+            queryset = queryset.filter(category_id=int(category_id))
 
         subject_id = request.query_params.get('subject_id')
         if subject_id:
@@ -212,8 +238,16 @@ class QuestionVersionListAPIView(APIView):
             elif lowered in {'false', '0'}:
                 queryset = queryset.filter(is_ai_generated=False)
 
-        serializer = QuestionVersionListSerializer(queryset, many=True)
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        search = request.query_params.get('search', '').strip()
+        if search:
+            queryset = queryset.filter(question_text__icontains=search)
+
+        return paginate_response(
+            request,
+            queryset,
+            QuestionVersionListSerializer,
+            view=self,
+        )
 
 
 class QuestionCreateAPIView(APIView):

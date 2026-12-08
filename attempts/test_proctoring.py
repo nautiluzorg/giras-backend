@@ -116,8 +116,9 @@ class ExamProctoringTests(APITestCase):
             f'/api/attempts/exams/{self.exam.id}/proctoring-summary/'
         )
         self.assertEqual(summary_res.status_code, 200)
-        self.assertEqual(len(summary_res.data), 1)
-        row = summary_res.data[0]
+        self.assertEqual(summary_res.data['count'], 1)
+        self.assertEqual(len(summary_res.data['results']), 1)
+        row = summary_res.data['results'][0]
         self.assertEqual(row['attempt_id'], attempt_id)
         self.assertEqual(row['violation_count'], 3)
         self.assertEqual(row['event_breakdown']['TAB_SWITCH'], 1)

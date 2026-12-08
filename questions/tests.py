@@ -555,7 +555,7 @@ class AIGenerationProviderAndReviewWorkflowTests(TestCase):
         # Filter versions list
         list_res = self.client.get('/api/questions/versions/?workflow_status=DRAFT&is_ai_generated=true')
         self.assertEqual(list_res.status_code, 200)
-        self.assertIn(version_id, [row['id'] for row in list_res.data])
+        self.assertIn(version_id, [row['id'] for row in list_res.data['results']])
 
         # Participant cannot invoke AI generation (403)
         part_client = APIClient()

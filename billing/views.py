@@ -11,6 +11,11 @@ from config.cache_utils import (
     get_public_catalog_cache_key,
     invalidate_public_catalog_cache,
 )
+from config.pagination import (
+    PAGINATION_OPENAPI_PARAMETERS,
+    paginate_response,
+    paginated_serializer_class,
+)
 from config.permissions import IsAdminRole, is_admin_user
 
 from .admin_services import build_admin_analytics, generate_voucher_batch
@@ -46,6 +51,7 @@ class PackageListAPIView(APIView):
     permission_classes = [AllowAny]
 
     @extend_schema(
+        operation_id='billing_packages_list',
         parameters=[
             OpenApiParameter(name='category', type=str, required=False),
             OpenApiParameter(name='search', type=str, required=False),
@@ -147,11 +153,16 @@ class VoucherRedeemAPIView(APIView):
         return Response(OrderSerializer(order).data, status=status.HTTP_201_CREATED)
 
 
+PaginatedOrderSerializer = paginated_serializer_class(OrderSerializer, 'PaginatedOrderList')
+
+
 class OrderListCreateAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     @extend_schema(
+        operation_id='billing_orders_list',
         parameters=[
+            *PAGINATION_OPENAPI_PARAMETERS,
             OpenApiParameter(
                 name='scope',
                 type=str,
@@ -159,12 +170,15 @@ class OrderListCreateAPIView(APIView):
                 description='Set scope=all (Admin only) to list all orders.',
             ),
             OpenApiParameter(name='status', type=str, required=False),
+            OpenApiParameter(name='search', type=str, required=False),
         ],
-        responses={200: OrderSerializer(many=True)},
+        responses={200: PaginatedOrderSerializer},
     )
     def get(self, request):
-        qs = Order.objects.select_related('user', 'package', 'voucher', 'approved_by').prefetch_related(
-            'package__exams'
+        qs = (
+            Order.objects.select_related('user', 'package', 'voucher', 'approved_by')
+            .prefetch_related('package__exams')
+            .order_by('-created_at', '-id')
         )
         scope = request.query_params.get('scope', '').strip().lower()
         if scope == 'all' and is_admin_user(request.user):
@@ -176,7 +190,17 @@ class OrderListCreateAPIView(APIView):
         if order_status:
             qs = qs.filter(status=order_status)
 
-        return Response(OrderSerializer(qs[:100], many=True).data)
+        search = request.query_params.get('search', '').strip()
+        if search:
+            qs = qs.filter(
+                Q(invoice_number__icontains=search)
+                | Q(user__username__icontains=search)
+                | Q(user__email__icontains=search)
+                | Q(package__title__icontains=search)
+                | Q(payment_reference__icontains=search)
+            )
+
+        return paginate_response(request, qs, OrderSerializer, view=self)
 
     @extend_schema(
         request=CreateOrderInputSerializer,
@@ -287,17 +311,44 @@ class MidtransWebhookAPIView(APIView):
         return Response({'detail': 'Webhook processed.'}, status=status.HTTP_200_OK)
 
 
+PaginatedAdminPackageSerializer = paginated_serializer_class(
+    TryoutPackageSerializer,
+    'PaginatedAdminPackageList',
+)
+
+
 class AdminPackageListCreateAPIView(APIView):
     permission_classes = [IsAdminRole]
 
-    @extend_schema(responses={200: TryoutPackageSerializer(many=True)})
+    @extend_schema(
+        operation_id='billing_admin_packages_list',
+        parameters=[
+            *PAGINATION_OPENAPI_PARAMETERS,
+            OpenApiParameter(name='search', type=str, required=False),
+        ],
+        responses={200: PaginatedAdminPackageSerializer},
+    )
     def get(self, request):
         qs = (
             TryoutPackage.objects.all()
             .select_related('category')
             .prefetch_related('exams', 'exams__category')
+            .order_by('-created_at', '-id')
         )
-        return Response(TryoutPackageSerializer(qs, many=True, context={'request': request}).data)
+        search = request.query_params.get('search', '').strip()
+        if search:
+            qs = qs.filter(
+                Q(title__icontains=search)
+                | Q(code__icontains=search)
+                | Q(slug__icontains=search)
+            )
+        return paginate_response(
+            request,
+            qs,
+            TryoutPackageSerializer,
+            serializer_context={'request': request},
+            view=self,
+        )
 
     @extend_schema(
         request=AdminTryoutPackageWriteSerializer,
@@ -330,13 +381,33 @@ class AdminPackageDetailAPIView(APIView):
         return Response(TryoutPackageSerializer(updated, context={'request': request}).data)
 
 
+PaginatedAdminVoucherSerializer = paginated_serializer_class(
+    AdminVoucherSerializer,
+    'PaginatedAdminVoucherList',
+)
+
+
 class AdminVoucherListCreateAPIView(APIView):
     permission_classes = [IsAdminRole]
 
-    @extend_schema(responses={200: AdminVoucherSerializer(many=True)})
+    @extend_schema(
+        operation_id='billing_admin_vouchers_list',
+        parameters=[
+            *PAGINATION_OPENAPI_PARAMETERS,
+            OpenApiParameter(name='search', type=str, required=False),
+        ],
+        responses={200: PaginatedAdminVoucherSerializer},
+    )
     def get(self, request):
-        qs = Voucher.objects.select_related('package').all()[:200]
-        return Response(AdminVoucherSerializer(qs, many=True).data)
+        qs = Voucher.objects.select_related('package').order_by('-created_at', '-id')
+        search = request.query_params.get('search', '').strip()
+        if search:
+            qs = qs.filter(
+                Q(code__icontains=search)
+                | Q(description__icontains=search)
+                | Q(package__title__icontains=search)
+            )
+        return paginate_response(request, qs, AdminVoucherSerializer, view=self)
 
     @extend_schema(
         request=AdminVoucherSerializer,

@@ -7,6 +7,11 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from config.pagination import (
+    PAGINATION_OPENAPI_PARAMETERS,
+    paginate_response,
+    paginated_serializer_class,
+)
 from config.permissions import (
     IsAdminRole,
     IsInternalStaff,
@@ -70,10 +75,23 @@ def _get_authorized_attempt(request, attempt_id, *, select_related=()):
     return attempt, None
 
 
+PaginatedMyAttemptHistorySerializer = paginated_serializer_class(
+    MyAttemptHistorySerializer,
+    'PaginatedMyAttemptHistory',
+)
+
+
 class MyAttemptHistoryAPIView(APIView):
     permission_classes = [IsParticipantOrAdmin]
 
-    @extend_schema(responses=MyAttemptHistorySerializer(many=True))
+    @extend_schema(
+        parameters=[
+            *PAGINATION_OPENAPI_PARAMETERS,
+            OpenApiParameter(name='status', type=str, required=False),
+            OpenApiParameter(name='search', type=str, required=False),
+        ],
+        responses=PaginatedMyAttemptHistorySerializer,
+    )
     def get(self, request):
         attempts = (
             Attempt.objects
@@ -81,7 +99,18 @@ class MyAttemptHistoryAPIView(APIView):
             .select_related('exam', 'exam__category', 'score_summary')
             .order_by('-started_at', '-id')
         )
-        return Response(MyAttemptHistorySerializer(attempts, many=True).data)
+        attempt_status = request.query_params.get('status', '').strip().upper()
+        if attempt_status:
+            attempts = attempts.filter(status=attempt_status)
+        search = request.query_params.get('search', '').strip()
+        if search:
+            attempts = attempts.filter(exam__title__icontains=search)
+        return paginate_response(
+            request,
+            attempts,
+            MyAttemptHistorySerializer,
+            view=self,
+        )
 
 
 class StartAttemptAPIView(APIView):
@@ -552,11 +581,35 @@ class AttemptProctoringEventListCreateAPIView(APIView):
         )
 
 
+PaginatedExamProctoringSummarySerializer = paginated_serializer_class(
+    ExamProctoringSummaryItemSerializer,
+    'PaginatedExamProctoringSummary',
+)
+
+
 class ExamProctoringSummaryAPIView(APIView):
     permission_classes = [IsInternalStaff]
 
-    @extend_schema(responses={200: ExamProctoringSummaryItemSerializer(many=True)})
+    @extend_schema(
+        parameters=[
+            *PAGINATION_OPENAPI_PARAMETERS,
+            OpenApiParameter(name='search', type=str, required=False),
+        ],
+        responses={200: PaginatedExamProctoringSummarySerializer},
+    )
     def get(self, request, exam_id):
         exam = get_object_or_404(Exam, pk=exam_id)
         summary = build_exam_proctoring_summary(exam=exam)
-        return Response(ExamProctoringSummaryItemSerializer(summary, many=True).data)
+        search = request.query_params.get('search', '').strip().lower()
+        if search:
+            summary = [
+                row
+                for row in summary
+                if search in f"{row.get('username', '')} {row.get('email', '')}".lower()
+            ]
+        return paginate_response(
+            request,
+            summary,
+            ExamProctoringSummaryItemSerializer,
+            view=self,
+        )
