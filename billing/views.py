@@ -17,6 +17,7 @@ from config.pagination import (
     paginated_serializer_class,
 )
 from config.permissions import IsAdminRole, is_admin_user
+from config.throttles import VoucherRateThrottle
 
 from .admin_services import build_admin_analytics, generate_voucher_batch
 from .models import Order, TryoutPackage, Voucher
@@ -119,6 +120,7 @@ class PackageDetailAPIView(APIView):
 
 class VoucherValidateAPIView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [VoucherRateThrottle]
 
     @extend_schema(
         request=VoucherValidateInputSerializer,
@@ -137,6 +139,7 @@ class VoucherValidateAPIView(APIView):
 
 class VoucherRedeemAPIView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [VoucherRateThrottle]
 
     @extend_schema(
         request=RedeemCodeInputSerializer,

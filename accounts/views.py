@@ -3,13 +3,19 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from config.throttles import LoginRateThrottle
+from config.throttles import (
+    LoginRateThrottle,
+    PasswordResetRateThrottle,
+    RegistrationRateThrottle,
+)
 
 from .serializers import (
     ChangePasswordInputSerializer,
     DeactivateAccountInputSerializer,
+    LogoutInputSerializer,
     PasswordResetConfirmInputSerializer,
     PasswordResetRequestInputSerializer,
     RegisterParticipantInputSerializer,
@@ -32,7 +38,7 @@ from .services import (
 
 class RegisterParticipantAPIView(APIView):
     permission_classes = [AllowAny]
-    throttle_classes = [LoginRateThrottle]
+    throttle_classes = [RegistrationRateThrottle]
 
     @extend_schema(
         request=RegisterParticipantInputSerializer,
@@ -127,7 +133,7 @@ class ResendVerificationEmailAPIView(APIView):
 
 class PasswordResetRequestAPIView(APIView):
     permission_classes = [AllowAny]
-    throttle_classes = [LoginRateThrottle]
+    throttle_classes = [PasswordResetRateThrottle]
 
     @extend_schema(request=PasswordResetRequestInputSerializer, responses=dict)
     def post(self, request):
@@ -205,3 +211,20 @@ class DeactivateAccountAPIView(APIView):
             {'detail': 'Akun berhasil dinonaktifkan dan data pribadi telah dianonimkan.'},
             status=status.HTTP_200_OK,
         )
+
+
+class LogoutAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=LogoutInputSerializer, responses=dict)
+    def post(self, request):
+        serializer = LogoutInputSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        refresh_raw = serializer.validated_data.get('refresh', '').strip()
+        if refresh_raw:
+            try:
+                token = RefreshToken(refresh_raw)
+                token.blacklist()
+            except TokenError:
+                pass
+        return Response({'detail': 'Sesi berhasil diakhiri.'}, status=status.HTTP_200_OK)

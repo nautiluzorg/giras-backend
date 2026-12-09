@@ -3,6 +3,7 @@ from django.urls import path
 from .views import (
     ChangePasswordAPIView,
     DeactivateAccountAPIView,
+    LogoutAPIView,
     MyProfileAPIView,
     PasswordResetConfirmAPIView,
     PasswordResetRequestAPIView,
@@ -13,6 +14,7 @@ from .views import (
 
 urlpatterns = [
     path('register/', RegisterParticipantAPIView.as_view(), name='auth-register'),
+    path('logout/', LogoutAPIView.as_view(), name='auth-logout'),
     path('me/', MyProfileAPIView.as_view(), name='auth-me'),
     path('verify-email/', VerifyEmailAPIView.as_view(), name='auth-verify-email'),
     path('resend-verification/', ResendVerificationEmailAPIView.as_view(), name='auth-resend-verification'),

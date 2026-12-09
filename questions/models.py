@@ -662,6 +662,16 @@ class QuestionVersion(models.Model):
 
     class Meta:
         ordering = ['question_id', 'version_number']
+        indexes = [
+            models.Index(
+                fields=['workflow_status', '-created_at'],
+                name='idx_qv_status_created',
+            ),
+            models.Index(
+                fields=['is_ai_generated', 'workflow_status'],
+                name='idx_qv_ai_status',
+            ),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=['question', 'version_number'],

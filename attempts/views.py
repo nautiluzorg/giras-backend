@@ -23,6 +23,7 @@ from config.permissions import (
 from config.tasks import dispatch_background_task, is_async_mode_enabled
 from exams.models import AssessmentRevision, Exam
 
+from .dashboard_service import build_participant_dashboard_summary
 from .export_service import build_exam_scores_csv
 from .models import AssessmentAnalysisRun, Attempt, AttemptResponse, AttemptScore
 from .proctoring_service import (
@@ -73,6 +74,17 @@ def _get_authorized_attempt(request, attempt_id, *, select_related=()):
             status=status.HTTP_403_FORBIDDEN,
         )
     return attempt, None
+
+
+class ParticipantDashboardSummaryAPIView(APIView):
+    permission_classes = [IsParticipantOrAdmin]
+
+    @extend_schema(responses={200: dict})
+    def get(self, request):
+        return Response(
+            build_participant_dashboard_summary(request.user),
+            status=status.HTTP_200_OK,
+        )
 
 
 PaginatedMyAttemptHistorySerializer = paginated_serializer_class(

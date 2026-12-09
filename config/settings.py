@@ -69,6 +69,7 @@ INSTALLED_APPS = [
     'corsheaders',
     #Third party
     'rest_framework',
+    'rest_framework_simplejwt.token_blacklist',
     'drf_spectacular',
     #Local apps
     'accounts',
@@ -80,6 +81,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'config.middleware.RequestIDAndTimingMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
@@ -176,6 +178,7 @@ CORS_ALLOWED_ORIGINS = _get_list_env(
     'CORS_ALLOWED_ORIGINS',
     default='http://localhost:5173',
 )
+CORS_EXPOSE_HEADERS = ['X-Request-ID', 'Content-Disposition']
 CSRF_TRUSTED_ORIGINS = _get_list_env('CSRF_TRUSTED_ORIGINS')
 
 # AI Provider
@@ -200,20 +203,30 @@ SECURE_HSTS_PRELOAD = _get_bool_env('SECURE_HSTS_PRELOAD', default=not DEBUG)
 if _get_bool_env('USE_X_FORWARDED_PROTO', default=False):
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
-# Structured logging
+# Structured logging & observability
 LOG_LEVEL = os.getenv('LOG_LEVEL', 'INFO')
+SLOW_REQUEST_THRESHOLD_MS = float(os.getenv('SLOW_REQUEST_THRESHOLD_MS', '1000'))
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
+    'filters': {
+        'request_id': {
+            '()': 'config.middleware.RequestIDLogFilter',
+        },
+    },
     'formatters': {
         'structured': {
-            'format': '%(asctime)s level=%(levelname)s logger=%(name)s message="%(message)s"',
+            'format': (
+                '%(asctime)s level=%(levelname)s request_id=%(request_id)s '
+                'logger=%(name)s message="%(message)s"'
+            ),
         },
     },
     'handlers': {
         'console': {
             'class': 'logging.StreamHandler',
             'formatter': 'structured',
+            'filters': ['request_id'],
         },
     },
     'root': {
@@ -236,6 +249,9 @@ REST_FRAMEWORK = {
     'PAGE_SIZE': 20,
     'DEFAULT_THROTTLE_RATES': {
         'login': os.getenv('THROTTLE_RATE_LOGIN', '20/min'),
+        'registration': os.getenv('THROTTLE_RATE_REGISTRATION', '10/hour'),
+        'password_reset': os.getenv('THROTTLE_RATE_PASSWORD_RESET', '5/min'),
+        'voucher': os.getenv('THROTTLE_RATE_VOUCHER', '15/min'),
         'ai_generation': os.getenv('THROTTLE_RATE_AI_GENERATION', '10/min'),
     },
 }

@@ -65,6 +65,10 @@ class Attempt(models.Model):
                 fields=['exam', 'status'],
                 name='idx_attempt_exam_status',
             ),
+            models.Index(
+                fields=['participant_id', '-started_at'],
+                name='idx_attempt_part_started',
+            ),
         ]
 
     def is_expired(self, now=None) -> bool:

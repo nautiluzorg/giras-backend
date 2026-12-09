@@ -118,7 +118,7 @@ POST /api/attempts/revisions/<id>/analysis-runs/  Analisis statistik CTT
 myvenv/bin/python manage.py migrate
 myvenv/bin/python manage.py seed_demo
 
-# Verifikasi lengkap (lint, system check, deploy check, OpenAPI, seluruh 51 unit test)
+# Verifikasi lengkap (lint, system check, deploy check, OpenAPI, seluruh 59 unit test)
 myvenv/bin/ruff check .
 myvenv/bin/python manage.py check
 myvenv/bin/python manage.py makemigrations --check --dry-run
@@ -132,5 +132,16 @@ myvenv/bin/python scripts/load_test_tryout.py --base-url http://127.0.0.1:8000 -
 myvenv/bin/python manage.py runserver 0.0.0.0:8000
 ```
 
+## Paket Robust #1 & Penyempurnaan Pasca-Launch (Selesai)
+- **AI Question Generator v2 Standar Nasional**: `questions/services/providers/prompts.py` & `google_ai_studio.py` mendukung 4/5 opsi (A–D & A–E), bobot skor TKP CPNS `1–5` (`option_score`), rumus KaTeX (`$...$`), `expected_answer_text`, dan endpoint metadata staff `GET /api/questions/metadata/`.
+- **Server-Side Pagination & Search**: `config/pagination.py` diterapkan ke seluruh endpoint tabel (`questions/versions`, `attempts/me`, `proctoring-summary`, `billing/orders`, `billing/admin/packages`, `billing/admin/vouchers`).
+- **Live Participant Dashboard API**: `GET /api/attempts/dashboard-summary/` (`attempts/dashboard_service.py`) menghitung KPI asli peserta, tren skor, diagnostik per subtes, jadwal ujian aktif, paket aktif, dan leaderboard terbaru tanpa data dummy.
+- **Security Hardening & Observability**:
+  - Dedicated anti-abuse throttling (`RegistrationRateThrottle`, `PasswordResetRateThrottle`, `VoucherRateThrottle`).
+  - JWT refresh-token revocation via `rest_framework_simplejwt.token_blacklist` + endpoint `POST /api/auth/logout/`.
+  - `RequestIDAndTimingMiddleware` (`X-Request-ID` header + log tracing + peringatan slow request `>= 1000ms`).
+  - Composite database indexes pada `Attempt(participant_id, -started_at)`, `QuestionVersion(workflow_status, -created_at)`, `QuestionVersion(is_ai_generated, workflow_status)`, dan `Voucher(is_active, -created_at)`.
+  - Akun peserta seumur hidup lintas jenjang (default `GENERAL` saat registrasi).
+
 ## Status Kesiapan Go-Live
-Seluruh **Paket Launch #1 sampai #8** telah selesai dan terverifikasi. Sistem siap untuk uji coba end-to-end dan deployment ke server produksi Indonesia (lihat `docs/DEPLOYMENT.md`).
+Seluruh **Paket Launch #1 sampai #8** dan **Paket Robust #1** telah selesai dan terverifikasi (**59/59 test lulus**). Sistem siap untuk uji coba end-to-end dan deployment ke server produksi Indonesia (lihat `docs/DEPLOYMENT.md`).

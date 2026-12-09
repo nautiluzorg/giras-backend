@@ -122,3 +122,7 @@ class ChangePasswordInputSerializer(serializers.Serializer):
 
 class DeactivateAccountInputSerializer(serializers.Serializer):
     password = serializers.CharField(write_only=True)
+
+
+class LogoutInputSerializer(serializers.Serializer):
+    refresh = serializers.CharField(write_only=True, required=False, allow_blank=True, default='')

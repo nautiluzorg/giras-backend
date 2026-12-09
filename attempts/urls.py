@@ -11,12 +11,18 @@ from .views import (
     ExamScoresExportCSVAPIView,
     GradeAttemptResponseAPIView,
     MyAttemptHistoryAPIView,
+    ParticipantDashboardSummaryAPIView,
     SaveAttemptResponseAPIView,
     StartAttemptAPIView,
     SubmitAttemptAPIView,
 )
 
 urlpatterns = [
+    path(
+        'dashboard-summary/',
+        ParticipantDashboardSummaryAPIView.as_view(),
+        name='participant-dashboard-summary',
+    ),
     path(
         'me/',
         MyAttemptHistoryAPIView.as_view(),
