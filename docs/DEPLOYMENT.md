@@ -55,9 +55,19 @@ EMAIL_HOST_USER=resend
 EMAIL_HOST_PASSWORD=<api-key-smtp>
 EMAIL_USE_TLS=True
 
-# Opsional: AI Question Generator & Monitoring
+# Opsional: AI Question Generator, Observability & Anti-Abuse Throttling
 GEMINI_API_KEY=<kunci-google-ai-studio>
+GEMINI_MODEL=gemini-2.5-flash
 SENTRY_DSN=
+SLOW_REQUEST_THRESHOLD_MS=1000
+THROTTLE_RATE_LOGIN=20/min
+THROTTLE_RATE_REGISTRATION=10/hour
+THROTTLE_RATE_PASSWORD_RESET=5/min
+THROTTLE_RATE_VOUCHER=15/min
+THROTTLE_RATE_AI_GENERATION=10/min
+
+# Payment Provider ('manual' default tanpa akun PG, atau 'midtrans' saat siap live)
+PAYMENT_PROVIDER=manual
 
 # Reverse Proxy HTTPS (Cloudflare / Caddy / Nginx host)
 SECURE_SSL_REDIRECT=True

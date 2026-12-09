@@ -2,7 +2,7 @@
 
 Catatan konteks terkini project agar pekerjaan, deployment, dan pengembangan lanjutan dapat langsung dilanjutkan pada sesi berikutnya.
 
-- **Tanggal catatan terakhir**: 2026-12-08
+- **Tanggal catatan terakhir**: 2026-12-09
 - **Branch**: `main`
 - **Root backend**: `/home/androidlinux/PROJECT GIRAS/giras-backend`
 - **Sibling frontend**: `/home/androidlinux/PROJECT GIRAS/giras-frontend`
@@ -33,7 +33,7 @@ scripts/backup_mysql.sh         Backup MySQL terkompresi gzip + retensi otomatis
 scripts/load_test_tryout.py     CLI load-test konkuren (P50/P95/P99 & RPS) untuk uji Tryout Akbar
 docs/DEPLOYMENT.md              Panduan deploy VPS Indonesia, HTTPS/Caddy, .env.prod & backup cron
 
-config/                         Settings, URLs, JWT auth views, RBAC permissions, health & readiness probes
+config/                         Settings, URLs, JWT auth/blacklist, RBAC, throttling, pagination, X-Request-ID middleware, cache, health probes
 accounts/                       Public auth lifecycle, ParticipantProfile, email verify, reset password, UU PDP
 billing/                        TryoutPackage, Voucher, Order, Manual/Midtrans providers, Admin CRUD & Analytics
 questions/                      Bank soal, AI generation, review workflow, CSV/XLSX bulk import, WebP media upload
@@ -64,8 +64,9 @@ attempts/                       CAT attempt engine, scoring, CTT analysis, proct
 GET  /api/health/                                 Liveness & cek DB
 GET  /api/health/ready/                           Readiness (DB latency, cache, timezone, versi)
 GET  /api/schema/ | /api/docs/ | /api/redoc/      OpenAPI 3 & Swagger UI
-POST /api/auth/register/                          Registrasi publik Participant (+ UU PDP consent)
+POST /api/auth/register/                          Registrasi publik Participant (default GENERAL, + UU PDP consent)
 POST /api/auth/token/ | /api/auth/token/refresh/  JWT login (username atau email)
+POST /api/auth/logout/                            Revokasi refresh token (JWT token blacklist)
 GET/PATCH /api/auth/me/                           Profil akun & ParticipantProfile
 POST /api/auth/verify-email/ | resend-verification/
 POST /api/auth/password-reset/ | password-reset/confirm/
@@ -91,7 +92,9 @@ POST /api/questions/                              Buat soal manual (+ media_url)
 POST /api/questions/media/upload/                 Upload gambar soal/stimulus (otomatis WebP)
 GET  /api/questions/import/template/              Unduh template CSV Excel-ready
 POST /api/questions/import/                       Bulk import soal (.csv / .xlsx, dry_run, auto_publish)
-POST /api/questions/ai-generation/                Generate soal AI (Gemini)
+GET  /api/questions/metadata/                     Daftar kategori, bank soal & status konfigurasi AI (Staff)
+POST /api/questions/ai-generation/                Generate soal AI (Gemini v2: 4/5 opsi, TKP 1-5, KaTeX)
+GET  /api/questions/versions/                     Bank soal & review queue (server-side pagination + search)
 GET/PATCH /api/questions/versions/<id>/           Review workflow (submit-review, reviews, publish, retire)
 ```
 
@@ -99,7 +102,8 @@ GET/PATCH /api/questions/versions/<id>/           Review workflow (submit-review
 ```text
 GET/POST /api/exams/ | /exams/<id>/revisions/     Exam CRUD, snapshot revisions & publish
 GET  /api/exams/<id>/leaderboard/                 Peringkat ujian
-GET  /api/attempts/me/                            Riwayat attempt peserta
+GET  /api/attempts/dashboard-summary/             Ringkasan live dashboard peserta (KPI, tren, diagnostik, paket, rank)
+GET  /api/attempts/me/                            Riwayat attempt peserta (server-side pagination + search)
 POST /api/attempts/exams/<id>/start/              Mulai sesi ujian
 GET  /api/attempts/<id>/questions/ | /result/     Ambil snapshot soal & hasil skor + subtest
 PUT  /api/attempts/<id>/responses/ | POST /submit/ Simpan jawaban & submit ujian
