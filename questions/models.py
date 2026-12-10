@@ -1,3 +1,5 @@
+import secrets
+
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
@@ -5,19 +7,127 @@ from django.utils import timezone
 from exams.models import Exam
 
 
-class AssessmentCategory(models.Model):
+class MarketCategory(models.Model):
     code = models.CharField(max_length=50, unique=True)
     name = models.CharField(max_length=150)
     description = models.TextField(blank=True)
+    display_order = models.PositiveIntegerField(default=0)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ['name']
+        ordering = ['display_order', 'name']
 
     def __str__(self):
         return self.name
+
+
+class EducationLevel(models.Model):
+    code = models.CharField(max_length=50, unique=True)
+    name = models.CharField(max_length=150)
+    description = models.TextField(blank=True)
+    market_category = models.ForeignKey(
+        MarketCategory,
+        on_delete=models.SET_NULL,
+        related_name='education_levels',
+        null=True,
+        blank=True,
+    )
+    display_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['display_order', 'name']
+
+    def __str__(self):
+        return self.name
+
+
+class ExamType(models.Model):
+    code = models.CharField(max_length=50, unique=True)
+    name = models.CharField(max_length=150)
+    description = models.TextField(blank=True)
+    display_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['display_order', 'name']
+
+    def __str__(self):
+        return self.name
+
+
+class AssessmentCategory(models.Model):
+    code = models.CharField(max_length=50, unique=True)
+    name = models.CharField(max_length=150)
+    description = models.TextField(blank=True)
+    market_category = models.ForeignKey(
+        MarketCategory,
+        on_delete=models.SET_NULL,
+        related_name='exam_categories',
+        null=True,
+        blank=True,
+    )
+    education_levels = models.ManyToManyField(
+        EducationLevel,
+        blank=True,
+        related_name='exam_categories',
+    )
+    display_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['display_order', 'name']
+
+    def __str__(self):
+        return self.name
+
+
+class ExamPromptProfile(models.Model):
+    """Configurable AI question-generation profile stored in database."""
+
+    code = models.CharField(max_length=50, unique=True)
+    name = models.CharField(max_length=150)
+    guideline = models.TextField()
+    exam_category = models.ForeignKey(
+        AssessmentCategory,
+        on_delete=models.SET_NULL,
+        related_name='prompt_profiles',
+        null=True,
+        blank=True,
+    )
+    education_level = models.ForeignKey(
+        EducationLevel,
+        on_delete=models.SET_NULL,
+        related_name='prompt_profiles',
+        null=True,
+        blank=True,
+    )
+    default_option_count = models.PositiveSmallIntegerField(default=4)
+    default_weighted_scoring = models.BooleanField(default=False)
+    default_use_katex = models.BooleanField(default=False)
+    display_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['display_order', 'name']
+
+    def save(self, *args, **kwargs):
+        if self.code:
+            self.code = self.code.strip().upper()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f'{self.code} - {self.name}'
 
 
 class Subject(models.Model):
@@ -26,6 +136,11 @@ class Subject(models.Model):
     description = models.TextField(blank=True)
     categories = models.ManyToManyField(
         AssessmentCategory,
+        blank=True,
+        related_name='subjects',
+    )
+    education_levels = models.ManyToManyField(
+        EducationLevel,
         blank=True,
         related_name='subjects',
     )
@@ -198,6 +313,8 @@ class QuestionSource(models.Model):
         default=SourceType.INTERNAL,
     )
     name = models.CharField(max_length=200)
+    rights_owner = models.CharField(max_length=200, blank=True, default='')
+    license_type = models.CharField(max_length=100, blank=True, default='')
     citation = models.TextField(blank=True)
     url = models.URLField(blank=True)
     notes = models.TextField(blank=True)
@@ -303,6 +420,7 @@ class Question(models.Model):
         null=True,
         blank=True,
     )
+    code = models.CharField(max_length=64, unique=True, blank=True, default='')
     question_text = models.TextField()
     order = models.PositiveIntegerField()
     is_active = models.BooleanField(default=True)
@@ -311,6 +429,13 @@ class Question(models.Model):
     # while questions are classified incrementally.
     category = models.ForeignKey(
         AssessmentCategory,
+        on_delete=models.SET_NULL,
+        related_name='questions',
+        null=True,
+        blank=True,
+    )
+    education_level = models.ForeignKey(
+        EducationLevel,
         on_delete=models.SET_NULL,
         related_name='questions',
         null=True,
@@ -393,6 +518,8 @@ class Question(models.Model):
         default='',
     )
     language = models.CharField(max_length=10, default='id')
+    estimated_time_seconds = models.PositiveIntegerField(null=True, blank=True)
+    valid_until = models.DateField(null=True, blank=True)
     explanation = models.TextField(blank=True)
     is_ai_generated = models.BooleanField(default=False)
     # Existing rows predate timestamps, so these remain nullable until trusted
@@ -409,11 +536,23 @@ class Question(models.Model):
         ]
         ordering = ['exam_id', 'order']
 
+    @classmethod
+    def _generate_unique_code(cls) -> str:
+        while True:
+            candidate = f'Q-{secrets.token_hex(4).upper()}'
+            if not cls.objects.filter(code=candidate).exists():
+                return candidate
+
     def save(self, *args, **kwargs):
         now = timezone.now()
 
         if self.created_at is None:
             self.created_at = now
+
+        if self.code:
+            self.code = self.code.strip().upper()[:64]
+        else:
+            self.code = self._generate_unique_code()
 
         self.updated_at = now
         super().save(*args, **kwargs)
@@ -438,8 +577,11 @@ class Question(models.Model):
         self.question_type = version.question_type
         self.difficulty = version.difficulty
         self.language = version.language
+        self.estimated_time_seconds = version.estimated_time_seconds
+        self.valid_until = version.valid_until
         self.is_ai_generated = version.is_ai_generated
         self.category_id = version.category_id
+        self.education_level_id = version.education_level_id
         self.subject_id = version.subject_id
         self.topic_id = version.topic_id
         self.subtopic_id = version.subtopic_id
@@ -453,8 +595,11 @@ class Question(models.Model):
                 'question_type',
                 'difficulty',
                 'language',
+                'estimated_time_seconds',
+                'valid_until',
                 'is_ai_generated',
                 'category',
+                'education_level',
                 'subject',
                 'topic',
                 'subtopic',
@@ -540,6 +685,20 @@ class QuestionVersion(models.Model):
         PUBLISHED = 'PUBLISHED', 'Published'
         RETIRED = 'RETIRED', 'Retired'
 
+    CANONICAL_STATUS_MAP = {
+        WorkflowStatus.LEGACY_IMPORTED: 'legacy_imported',
+        WorkflowStatus.DRAFT: 'draft',
+        WorkflowStatus.PENDING_REVIEW: 'review',
+        WorkflowStatus.REVISION_REQUIRED: 'revision_required',
+        WorkflowStatus.APPROVED: 'approved',
+        WorkflowStatus.PUBLISHED: 'published',
+        WorkflowStatus.RETIRED: 'archived',
+    }
+    STATUS_QUERY_ALIASES = {
+        'REVIEW': WorkflowStatus.PENDING_REVIEW,
+        'ARCHIVED': WorkflowStatus.RETIRED,
+    }
+
     question = models.ForeignKey(
         Question,
         on_delete=models.PROTECT,
@@ -580,11 +739,20 @@ class QuestionVersion(models.Model):
         default='',
     )
     language = models.CharField(max_length=10, default='id')
+    estimated_time_seconds = models.PositiveIntegerField(null=True, blank=True)
+    valid_until = models.DateField(null=True, blank=True)
     revision_reason = models.TextField(blank=True)
     is_ai_generated = models.BooleanField(default=False)
 
     category = models.ForeignKey(
         AssessmentCategory,
+        on_delete=models.SET_NULL,
+        related_name='question_versions',
+        null=True,
+        blank=True,
+    )
+    education_level = models.ForeignKey(
+        EducationLevel,
         on_delete=models.SET_NULL,
         related_name='question_versions',
         null=True,
@@ -678,6 +846,10 @@ class QuestionVersion(models.Model):
                 name='uniq_question_version_number',
             ),
         ]
+
+    @property
+    def canonical_status(self) -> str:
+        return self.CANONICAL_STATUS_MAP.get(self.workflow_status, self.workflow_status.lower())
 
     def __str__(self):
         return f'Question {self.question_id} v{self.version_number}'
@@ -776,6 +948,8 @@ class QuestionAuditLog(models.Model):
         PUBLISHED = 'PUBLISHED', 'Published'
         RETIRED = 'RETIRED', 'Retired'
         IMPORTED = 'IMPORTED', 'Imported'
+        ISSUE_REPORTED = 'ISSUE_REPORTED', 'Issue reported'
+        ISSUE_RESOLVED = 'ISSUE_RESOLVED', 'Issue resolved'
 
     question = models.ForeignKey(
         Question,
@@ -899,3 +1073,95 @@ class AIGenerationCandidate(models.Model):
 
     def __str__(self):
         return f'{self.generation_run} candidate #{self.candidate_number}'
+
+
+class QuestionIssueReport(models.Model):
+    """Participant or staff report flagging a problematic question version/snapshot."""
+
+    class IssueType(models.TextChoices):
+        TYPO = 'TYPO', 'Typo / Kesalahan Bahasa'
+        WRONG_KEY = 'WRONG_KEY', 'Kunci Jawaban Salah'
+        AMBIGUOUS = 'AMBIGUOUS', 'Soal / Opsi Ambigu'
+        EXPLANATION_ERROR = 'EXPLANATION_ERROR', 'Pembahasan Keliru'
+        MEDIA_BROKEN = 'MEDIA_BROKEN', 'Gambar / Media Rusak'
+        SOURCE_COPYRIGHT = 'SOURCE_COPYRIGHT', 'Sumber / Hak Cipta'
+        OTHER = 'OTHER', 'Lainnya'
+
+    class ReportStatus(models.TextChoices):
+        OPEN = 'OPEN', 'Open'
+        IN_REVIEW = 'IN_REVIEW', 'In Review'
+        RESOLVED = 'RESOLVED', 'Resolved'
+        DISMISSED = 'DISMISSED', 'Dismissed'
+
+    question = models.ForeignKey(
+        Question,
+        on_delete=models.PROTECT,
+        related_name='issue_reports',
+    )
+    question_version = models.ForeignKey(
+        QuestionVersion,
+        on_delete=models.PROTECT,
+        related_name='issue_reports',
+    )
+    assessment_item = models.ForeignKey(
+        'exams.AssessmentItemSnapshot',
+        on_delete=models.SET_NULL,
+        related_name='issue_reports',
+        null=True,
+        blank=True,
+    )
+    attempt = models.ForeignKey(
+        'attempts.Attempt',
+        on_delete=models.SET_NULL,
+        related_name='issue_reports',
+        null=True,
+        blank=True,
+    )
+    reported_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='reported_question_issues',
+        null=True,
+        blank=True,
+    )
+    issue_type = models.CharField(
+        max_length=30,
+        choices=IssueType.choices,
+    )
+    description = models.TextField()
+    report_status = models.CharField(
+        max_length=20,
+        choices=ReportStatus.choices,
+        default=ReportStatus.OPEN,
+    )
+    resolution_notes = models.TextField(blank=True, default='')
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='resolved_question_issues',
+        null=True,
+        blank=True,
+    )
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(
+                fields=['report_status', '-created_at'],
+                name='idx_qissue_status_created',
+            ),
+            models.Index(
+                fields=['question_version', 'report_status'],
+                name='idx_qissue_qv_status',
+            ),
+            models.Index(
+                fields=['reported_by', '-created_at'],
+                name='idx_qissue_reporter',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Issue #{self.pk} ({self.issue_type} - {self.report_status})'

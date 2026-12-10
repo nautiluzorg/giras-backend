@@ -1,3 +1,4 @@
+from django.contrib.auth import get_user_model
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils.text import slugify
@@ -24,6 +25,7 @@ from config.tasks import dispatch_background_task, is_async_mode_enabled
 from exams.models import AssessmentRevision, Exam
 
 from .dashboard_service import build_participant_dashboard_summary
+from .diagnostics import build_attempt_diagnostics
 from .export_service import build_exam_scores_csv
 from .models import AssessmentAnalysisRun, Attempt, AttemptResponse, AttemptScore
 from .proctoring_service import (
@@ -50,6 +52,7 @@ from .serializers import (
     StartAttemptInputSerializer,
 )
 from .services import (
+    AttemptActiveExistsError,
     AttemptForbiddenError,
     AttemptStateError,
     AttemptValidationError,
@@ -57,7 +60,7 @@ from .services import (
     grade_attempt_response,
     save_attempt_response,
     score_attempt,
-    start_attempt,
+    start_or_resume_attempt,
     submit_attempt,
     sync_attempt_expiration,
 )
@@ -130,7 +133,7 @@ class StartAttemptAPIView(APIView):
 
     @extend_schema(
         request=StartAttemptInputSerializer,
-        responses={201: AttemptSerializer},
+        responses={200: AttemptSerializer, 201: AttemptSerializer},
     )
     def post(self, request, exam_id):
         try:
@@ -146,22 +149,45 @@ class StartAttemptAPIView(APIView):
 
         input_serializer = StartAttemptInputSerializer(data=request.data)
         input_serializer.is_valid(raise_exception=True)
+        validated = input_serializer.validated_data
 
         if is_admin_user(request.user):
-            participant_id = input_serializer.validated_data.get('participant_id') or request.user.id
+            explicit_pid = validated.get('participant_id')
+            if explicit_pid is not None:
+                User = get_user_model()
+                if not User.objects.filter(pk=explicit_pid).exists():
+                    return Response(
+                        {'detail': f'Peserta dengan ID #{explicit_pid} tidak ditemukan.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                participant_id = explicit_pid
+            else:
+                participant_id = request.user.id
         else:
             participant_id = request.user.id
 
         try:
-            attempt = start_attempt(
+            attempt, created = start_or_resume_attempt(
                 exam,
                 participant_id=participant_id,
                 user=request.user,
+                access_token=validated.get('access_token', ''),
+                session_id=validated.get('session_id'),
+                resume_if_active=validated.get('resume_if_active', False),
             )
         except AttemptForbiddenError as exc:
             return Response(
                 {'detail': str(exc)},
                 status=status.HTTP_403_FORBIDDEN,
+            )
+        except AttemptActiveExistsError as exc:
+            return Response(
+                {
+                    'detail': str(exc),
+                    'active_attempt_id': exc.active_attempt.id,
+                    'attempt': AttemptSerializer(exc.active_attempt).data,
+                },
+                status=status.HTTP_409_CONFLICT,
             )
         except AttemptStateError as exc:
             return Response(
@@ -170,7 +196,10 @@ class StartAttemptAPIView(APIView):
             )
 
         serializer = AttemptSerializer(attempt)
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+        return Response(
+            serializer.data,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
 
 
 class AttemptDetailAPIView(APIView):
@@ -259,14 +288,18 @@ class SaveAttemptResponseAPIView(APIView):
         input_serializer.is_valid(raise_exception=True)
         validated = input_serializer.validated_data
 
+        save_kwargs = {'item_id': validated['item_id']}
+        for optional_key in (
+            'selected_option_id',
+            'selected_option_ids',
+            'answer_text',
+            'is_marked_for_review',
+        ):
+            if optional_key in validated:
+                save_kwargs[optional_key] = validated[optional_key]
+
         try:
-            response = save_attempt_response(
-                attempt,
-                item_id=validated['item_id'],
-                selected_option_id=validated.get('selected_option_id'),
-                selected_option_ids=validated.get('selected_option_ids'),
-                answer_text=validated.get('answer_text', ''),
-            )
+            response = save_attempt_response(attempt, **save_kwargs)
         except AttemptStateError as exc:
             return Response(
                 {'detail': str(exc)},
@@ -367,9 +400,15 @@ class AttemptResultAPIView(APIView):
         section_scores = attempt.section_scores.select_related('section').order_by(
             'section__section_order'
         )
-        items = (
+        items = list(
             attempt.assessment_revision.items
-            .select_related('section')
+            .select_related(
+                'section',
+                'question_version',
+                'question_version__subject',
+                'question_version__topic',
+            )
+            .prefetch_related('options', 'question_version__competencies')
             .order_by('question_order')
         )
         responses_by_item = {
@@ -377,15 +416,26 @@ class AttemptResultAPIView(APIView):
             for response in attempt.responses.prefetch_related('selected_options')
         }
         allow_explanation = attempt.exam.show_explanation or is_admin_user(request.user)
+        diagnostics = build_attempt_diagnostics(items, responses_by_item)
 
         item_results = []
         for item in items:
             response = responses_by_item.get(item.id)
+            qv = item.question_version
             item_results.append({
                 'item_id': item.id,
                 'question_order': item.question_order,
                 'section_code': item.section.code if item.section_id else None,
                 'section_name': item.section.name if item.section_id else None,
+                'subject_name': (
+                    qv.subject.name if qv and qv.subject_id and qv.subject else None
+                ),
+                'topic_name': (
+                    qv.topic.name if qv and qv.topic_id and qv.topic else None
+                ),
+                'competency_names': (
+                    [comp.name for comp in qv.competencies.all()] if qv else []
+                ),
                 'question_type': item.question_type_snapshot,
                 'question_text': item.question_text_snapshot,
                 'weight': str(item.weight),
@@ -394,6 +444,7 @@ class AttemptResultAPIView(APIView):
                     [opt.id for opt in response.selected_options.all()] if response else []
                 ),
                 'answer_text': response.answer_text if response else '',
+                'is_marked_for_review': response.is_marked_for_review if response else False,
                 'is_correct': response.is_correct if response else None,
                 'score': str(response.score) if response else '0.000',
                 'graded_at': response.graded_at if response else None,
@@ -406,6 +457,9 @@ class AttemptResultAPIView(APIView):
                 'attempt': AttemptSerializer(attempt).data,
                 'score': AttemptScoreSerializer(score).data,
                 'section_scores': AttemptSectionScoreSerializer(section_scores, many=True).data,
+                'subject_diagnostics': diagnostics['subject_diagnostics'],
+                'topic_diagnostics': diagnostics['topic_diagnostics'],
+                'competency_diagnostics': diagnostics['competency_diagnostics'],
                 'items': item_results,
             },
             status=status.HTTP_200_OK,

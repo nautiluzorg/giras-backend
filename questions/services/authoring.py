@@ -4,17 +4,23 @@ from django.db.models import Max
 from ..models import (
     AssessmentCategory,
     CognitiveLevel,
+    Competency,
+    EducationLevel,
     KnowledgeDimension,
+    LearningIndicator,
+    LearningObjective,
     Question,
     QuestionAuditLog,
     QuestionBank,
     QuestionBankItem,
+    QuestionSource,
     QuestionStatusHistory,
     QuestionStimulus,
     QuestionVersion,
     QuestionVersionOption,
     Subject,
     Subtopic,
+    Tag,
     Topic,
 )
 from .ai_generation import AIGenerationValidationError, normalize_question_payload
@@ -34,11 +40,13 @@ EDITABLE_WORKFLOW_STATUSES = {
 def _resolve_metadata(data: dict) -> dict:
     mapping = {
         'category': (AssessmentCategory, 'category_id'),
+        'education_level': (EducationLevel, 'education_level_id'),
         'subject': (Subject, 'subject_id'),
         'topic': (Topic, 'topic_id'),
         'subtopic': (Subtopic, 'subtopic_id'),
         'cognitive_level': (CognitiveLevel, 'cognitive_level_id'),
         'knowledge_dimension': (KnowledgeDimension, 'knowledge_dimension_id'),
+        'source': (QuestionSource, 'source_id'),
     }
     resolved = {}
     for field_name, (model_cls, input_key) in mapping.items():
@@ -51,6 +59,27 @@ def _resolve_metadata(data: dict) -> dict:
                 if obj is None:
                     raise QuestionAuthoringError(f'{input_key} ({obj_id}) tidak ditemukan.')
                 resolved[field_name] = obj
+    return resolved
+
+
+def _resolve_m2m_metadata(data: dict) -> dict:
+    mapping = {
+        'competencies': (Competency, 'competency_ids'),
+        'learning_objectives': (LearningObjective, 'learning_objective_ids'),
+        'learning_indicators': (LearningIndicator, 'learning_indicator_ids'),
+        'tags': (Tag, 'tag_ids'),
+    }
+    resolved = {}
+    for field_name, (model_cls, input_key) in mapping.items():
+        if input_key in data:
+            raw_ids = data.get(input_key) or []
+            unique_ids = list(dict.fromkeys(raw_ids))
+            objects = list(model_cls.objects.filter(pk__in=unique_ids))
+            if len(objects) != len(unique_ids):
+                found_ids = {obj.pk for obj in objects}
+                missing = [item_id for item_id in unique_ids if item_id not in found_ids]
+                raise QuestionAuthoringError(f'{input_key} tidak ditemukan: {missing}.')
+            resolved[field_name] = objects
     return resolved
 
 
@@ -67,6 +96,7 @@ def create_manual_question(
         raise QuestionAuthoringError(str(exc)) from exc
 
     metadata = _resolve_metadata(payload)
+    m2m_metadata = _resolve_m2m_metadata(payload)
     question_bank_id = payload.get('question_bank_id')
     question_bank = None
     if question_bank_id is not None:
@@ -76,18 +106,31 @@ def create_manual_question(
                 f'question_bank_id ({question_bank_id}) tidak ditemukan.'
             )
 
+    raw_code = (payload.get('code') or '').strip().upper()
+    if raw_code and Question.objects.filter(code=raw_code).exists():
+        raise QuestionAuthoringError(f'Kode soal "{raw_code}" sudah digunakan.')
+
+    estimated_time_seconds = payload.get('estimated_time_seconds')
+    valid_until = payload.get('valid_until')
+
     question = Question.objects.create(
         exam=None,
+        code=raw_code,
         question_text=normalized['question_text'],
         order=1,
         question_type=normalized['question_type'],
         difficulty=normalized['difficulty'],
         language=normalized['language'],
+        estimated_time_seconds=estimated_time_seconds,
+        valid_until=valid_until,
         explanation=normalized['explanation'],
         is_ai_generated=False,
         author=author,
         **metadata,
     )
+    for field_name, items in m2m_metadata.items():
+        getattr(question, field_name).set(items)
+
     if question_bank is not None:
         QuestionBankItem.objects.get_or_create(
             bank=question_bank,
@@ -115,11 +158,15 @@ def create_manual_question(
         question_type=normalized['question_type'],
         difficulty=normalized['difficulty'],
         language=normalized['language'],
+        estimated_time_seconds=estimated_time_seconds,
+        valid_until=valid_until,
         revision_reason=payload.get('revision_reason', '') or 'Initial manual draft.',
         is_ai_generated=False,
         author=author,
         **metadata,
     )
+    for field_name, items in m2m_metadata.items():
+        getattr(version, field_name).set(items)
     QuestionVersionOption.objects.bulk_create([
         QuestionVersionOption(
             version=version,
@@ -171,16 +218,22 @@ def update_question_version(
         )
 
     existing_options = [
-        {'option_text': opt.option_text, 'is_correct': opt.is_correct}
+        {
+            'option_text': opt.option_text,
+            'media_url': opt.media_url,
+            'is_correct': opt.is_correct,
+            'option_score': opt.option_score,
+        }
         for opt in locked.options.all().order_by('order')
     ]
+    raw_options = payload['options'] if 'options' in payload else existing_options
     merged_payload = {
         'question_text': payload.get('question_text', locked.question_text),
         'question_type': payload.get('question_type', locked.question_type),
         'difficulty': payload.get('difficulty', locked.difficulty),
         'language': payload.get('language', locked.language),
         'explanation': payload.get('explanation', locked.explanation),
-        'options': payload['options'] if 'options' in payload else existing_options,
+        'options': raw_options,
     }
     try:
         normalized = normalize_question_payload(merged_payload)
@@ -188,17 +241,41 @@ def update_question_version(
         raise QuestionAuthoringError(str(exc)) from exc
 
     metadata = _resolve_metadata(payload)
+    m2m_metadata = _resolve_m2m_metadata(payload)
+
+    if 'stimulus_id' in payload:
+        stimulus_id = payload['stimulus_id']
+        if stimulus_id is None:
+            locked.stimulus = None
+        else:
+            stimulus = QuestionStimulus.objects.filter(pk=stimulus_id).first()
+            if stimulus is None:
+                raise QuestionAuthoringError(f'stimulus_id ({stimulus_id}) tidak ditemukan.')
+            locked.stimulus = stimulus
 
     locked.question_text = normalized['question_text']
     locked.question_type = normalized['question_type']
     locked.difficulty = normalized['difficulty']
     locked.language = normalized['language']
     locked.explanation = normalized['explanation']
+    if 'media_url' in payload:
+        locked.media_url = payload['media_url'] or ''
+    if 'expected_answer_text' in payload:
+        locked.expected_answer_text = payload['expected_answer_text'] or ''
+    if 'numerical_tolerance' in payload:
+        locked.numerical_tolerance = payload['numerical_tolerance']
+    if 'estimated_time_seconds' in payload:
+        locked.estimated_time_seconds = payload['estimated_time_seconds']
+    if 'valid_until' in payload:
+        locked.valid_until = payload['valid_until']
     if 'revision_reason' in payload:
         locked.revision_reason = payload['revision_reason'] or ''
     for field_name, value in metadata.items():
         setattr(locked, field_name, value)
     locked.save()
+
+    for field_name, items in m2m_metadata.items():
+        getattr(locked, field_name).set(items)
 
     if 'options' in payload:
         if locked.assessment_snapshots.exists():
@@ -210,8 +287,10 @@ def update_question_version(
             QuestionVersionOption(
                 version=locked,
                 option_text=opt['option_text'],
+                media_url=opt.get('media_url', '') or '',
                 order=opt['order'],
                 is_correct=opt['is_correct'],
+                option_score=opt.get('option_score'),
             )
             for opt in normalized['options']
         ])
@@ -263,13 +342,20 @@ def create_new_question_version(
         version_number=max_num + 1,
         workflow_status=QuestionVersion.WorkflowStatus.DRAFT,
         question_text=base.question_text,
+        media_url=base.media_url,
+        stimulus=base.stimulus,
         explanation=base.explanation,
+        expected_answer_text=base.expected_answer_text,
+        numerical_tolerance=base.numerical_tolerance,
         question_type=base.question_type,
         difficulty=base.difficulty,
         language=base.language,
+        estimated_time_seconds=base.estimated_time_seconds,
+        valid_until=base.valid_until,
         revision_reason=revision_reason or f'New version branched from v{base.version_number}.',
         is_ai_generated=base.is_ai_generated,
         category=base.category,
+        education_level=base.education_level,
         subject=base.subject,
         topic=base.topic,
         subtopic=base.subtopic,
@@ -287,8 +373,10 @@ def create_new_question_version(
         QuestionVersionOption(
             version=new_version,
             option_text=opt.option_text,
+            media_url=opt.media_url,
             order=opt.order,
             is_correct=opt.is_correct,
+            option_score=opt.option_score,
         )
         for opt in base.options.all().order_by('order')
     ])

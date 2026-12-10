@@ -1,54 +1,36 @@
 from collections import defaultdict
 
-from django.contrib.auth import get_user_model
 from django.db.models import Avg, Count, Q
 
 from billing.models import Order
 from exams.models import AssessmentRevision, Exam, ExamEnrollment
 
+from .diagnostics import build_participant_diagnostics
+from .leaderboard_service import get_exam_top_leaderboard_attempts, get_participant_exam_rank
 from .models import Attempt, AttemptResponse, AttemptScore, AttemptSectionScore
 
-User = get_user_model()
 
-
-def _compute_exam_leaderboard_rows(exam_id: int, *, current_user_id: int):
-    """Return ordered best-per-participant leaderboard rows for an exam."""
-    scored_attempts = (
-        Attempt.objects.filter(
-            exam_id=exam_id,
-            status__in=[Attempt.Status.SUBMITTED, Attempt.Status.EXPIRED],
-            score_summary__isnull=False,
-        )
-        .select_related('score_summary')
-        .order_by('-score_summary__total_score', 'finished_at', 'id')
+def _compute_exam_leaderboard_rows(exam_id: int, *, current_user_id: int, limit: int = 5):
+    """Return top `limit` leaderboard rows, current user's rank, and participant count via SQL."""
+    top_attempts = get_exam_top_leaderboard_attempts(
+        exam_id,
+        limit=limit,
+        include_anonymous=False,
+    )
+    my_rank, total_participants = get_participant_exam_rank(
+        exam_id,
+        user_id=current_user_id,
     )
 
-    best_by_participant = {}
-    for att in scored_attempts:
-        pid = att.participant_id
-        if pid is None or pid in best_by_participant:
-            continue
-        best_by_participant[pid] = att
-
-    user_ids = list(best_by_participant.keys())
-    users_by_id = {
-        u.id: u
-        for u in User.objects.filter(id__in=user_ids).select_related('profile')
-    }
-
     rows = []
-    my_rank = None
-    total_participants = len(best_by_participant)
-    for rank, (pid, att) in enumerate(best_by_participant.items(), start=1):
-        u = users_by_id.get(pid)
-        profile = getattr(u, 'profile', None) if u else None
+    for rank, att in enumerate(top_attempts, start=1):
+        pid = att.participant_id
+        user = att.participant
+        profile = getattr(user, 'profile', None) if user else None
         display_name = (
             (profile.full_name.strip() if profile and profile.full_name else '')
-            or (u.username if u else f'Peserta #{pid}')
+            or (user.username if user else f'Peserta #{pid}')
         )
-        is_me = pid == current_user_id
-        if is_me:
-            my_rank = rank
         rows.append({
             'rank': rank,
             'attempt_id': att.id,
@@ -57,7 +39,7 @@ def _compute_exam_leaderboard_rows(exam_id: int, *, current_user_id: int):
             'max_score': float(att.score_summary.max_score),
             'percentage': round(float(att.score_summary.percentage), 1),
             'is_passed': att.score_summary.is_passed,
-            'is_me': is_me,
+            'is_me': pid == current_user_id,
         })
 
     return rows, my_rank, total_participants
@@ -253,6 +235,8 @@ def build_participant_dashboard_summary(user) -> dict:
         for order in paid_orders
     ]
 
+    participant_diagnostics = build_participant_diagnostics(user.id)
+
     return {
         'kpis': {
             'completed_attempts': completed_count,
@@ -274,6 +258,10 @@ def build_participant_dashboard_summary(user) -> dict:
         },
         'score_trend': score_trend,
         'section_diagnostics': section_diagnostics,
+        'subject_diagnostics': participant_diagnostics['subject_diagnostics'],
+        'topic_diagnostics': participant_diagnostics['topic_diagnostics'],
+        'competency_diagnostics': participant_diagnostics['competency_diagnostics'],
+        'weakest_topics': participant_diagnostics['weakest_topics'],
         'available_exams': available_exams,
         'active_packages': active_packages,
         'latest_leaderboard': latest_leaderboard_data,

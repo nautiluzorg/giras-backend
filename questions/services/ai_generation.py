@@ -1,3 +1,6 @@
+import math
+from decimal import Decimal
+
 from django.db import transaction
 from django.utils import timezone
 
@@ -90,14 +93,22 @@ def normalize_question_payload(payload):
         raw_option_score = option.get('option_score')
         normalized_option_score = None
         if raw_option_score is not None and raw_option_score != '':
-            if isinstance(raw_option_score, bool) or not isinstance(raw_option_score, (int, float)):
+            if isinstance(raw_option_score, bool) or not isinstance(
+                raw_option_score,
+                (int, float, Decimal),
+            ):
                 raise AIGenerationValidationError(
                     f'option_score pada option #{index} harus berupa angka.'
                 )
+            numeric_score = float(raw_option_score)
+            if not math.isfinite(numeric_score):
+                raise AIGenerationValidationError(
+                    f'option_score pada option #{index} harus berupa angka yang valid.'
+                )
             normalized_option_score = (
-                int(raw_option_score)
-                if float(raw_option_score).is_integer()
-                else round(float(raw_option_score), 3)
+                int(numeric_score)
+                if numeric_score.is_integer()
+                else round(numeric_score, 3)
             )
 
         normalized_options.append({

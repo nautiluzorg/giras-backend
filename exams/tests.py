@@ -6,6 +6,7 @@ from django.core.management import call_command
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from billing.models import TryoutPackage
 from config.permissions import (
     ROLE_ADMIN,
     ROLE_AUTHOR,
@@ -20,6 +21,7 @@ from .models import (
     AssessmentItemSnapshot,
     AssessmentOptionSnapshot,
     AssessmentRevision,
+    AssessmentStatus,
     BlueprintRule,
     Exam,
 )
@@ -340,3 +342,79 @@ class AssessmentPublishAndImmutabilityTests(TestCase):
         self.assertEqual(published_revs.first().items.count(), 3)
         self.assertTrue(User.objects.filter(username='peserta_demo').exists())
         self.assertTrue(User.objects.filter(username='admin_demo').exists())
+
+    def test_exam_assessment_status_defaults_custom_disclaimer_and_legacy_patch(self):
+        # Legacy POST payload without assessment_status or disclaimer_text
+        create_res = self.client.post(
+            '/api/exams/',
+            data={'title': 'Tryout TPS Persiapan', 'duration': 60},
+            format='json',
+        )
+        self.assertEqual(create_res.status_code, 201)
+        exam_id = create_res.data['id']
+        self.assertEqual(
+            create_res.data['assessment_status'],
+            AssessmentStatus.PREPARATION_SIMULATION,
+        )
+        self.assertEqual(create_res.data['assessment_status_label'], 'Simulasi Persiapan')
+        self.assertEqual(create_res.data['disclaimer_text'], '')
+        self.assertIn('bukan ujian resmi', create_res.data['effective_disclaimer'].lower())
+
+        # Admin updates assessment_status & custom disclaimer_text
+        custom_disclaimer = 'Ujian internal penilaian semester SMAN 1 Contoh.'
+        patch_res = self.client.patch(
+            f'/api/exams/{exam_id}/',
+            data={
+                'assessment_status': AssessmentStatus.INSTITUTIONAL_INTERNAL,
+                'disclaimer_text': custom_disclaimer,
+            },
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertEqual(
+            patch_res.data['assessment_status'],
+            AssessmentStatus.INSTITUTIONAL_INTERNAL,
+        )
+        self.assertEqual(patch_res.data['assessment_status_label'], 'Ujian Internal Institusi')
+        self.assertEqual(patch_res.data['effective_disclaimer'], custom_disclaimer)
+
+        # Invalid assessment_status rejected with 400
+        bad_res = self.client.patch(
+            f'/api/exams/{exam_id}/',
+            data={'assessment_status': 'INVALID_STATUS'},
+            format='json',
+        )
+        self.assertEqual(bad_res.status_code, 400)
+
+        # Legacy PATCH omitting new fields must NOT overwrite existing values
+        legacy_patch = self.client.patch(
+            f'/api/exams/{exam_id}/',
+            data={'duration': 75},
+            format='json',
+        )
+        self.assertEqual(legacy_patch.status_code, 200)
+        self.assertEqual(legacy_patch.data['duration'], 75)
+        self.assertEqual(
+            legacy_patch.data['assessment_status'],
+            AssessmentStatus.INSTITUTIONAL_INTERNAL,
+        )
+        self.assertEqual(legacy_patch.data['disclaimer_text'], custom_disclaimer)
+
+    def test_seed_demo_complies_with_section_14_labels_and_cleans_legacy_subtitle(self):
+        call_command('seed_demo')
+
+        for exam in Exam.objects.all():
+            self.assertEqual(exam.assessment_status, AssessmentStatus.PREPARATION_SIMULATION)
+            self.assertTrue(exam.get_effective_disclaimer())
+
+        pkg_cpns = TryoutPackage.objects.get(code='PKG-CPNS-2026')
+        self.assertEqual(pkg_cpns.assessment_status, AssessmentStatus.PREPARATION_SIMULATION)
+        self.assertNotIn('Simulasi CAT BKN', pkg_cpns.subtitle)
+        self.assertIn('bukan ujian resmi', pkg_cpns.get_effective_disclaimer().lower())
+
+        # Simulate legacy seeded subtitle and re-run seed_demo -> auto-cleaned idempotently
+        pkg_cpns.subtitle = 'Simulasi CAT BKN lengkap dengan bobot TKP 1-5 & passing grade subtest'
+        pkg_cpns.save(update_fields=['subtitle'])
+        call_command('seed_demo')
+        pkg_cpns.refresh_from_db()
+        self.assertNotIn('Simulasi CAT BKN', pkg_cpns.subtitle)

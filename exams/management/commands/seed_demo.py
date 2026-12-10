@@ -13,10 +13,19 @@ from config.permissions import (
     assign_role,
     ensure_default_roles,
 )
-from exams.models import AssessmentRevision, AssessmentSectionSnapshot, Exam
+from exams.models import (
+    AssessmentRevision,
+    AssessmentSectionSnapshot,
+    AssessmentStatus,
+    Exam,
+)
 from exams.services import create_draft_revision, publish_assessment_revision
 from questions.models import (
     AssessmentCategory,
+    EducationLevel,
+    ExamPromptProfile,
+    ExamType,
+    MarketCategory,
     Question,
     QuestionBank,
     QuestionBankItem,
@@ -36,18 +45,169 @@ DEMO_USERS = [
     ('peserta_demo', 'peserta@giras.local', ROLE_PARTICIPANT, False),
 ]
 
+DEMO_MARKET_CATEGORIES = [
+    ('EDUCATION', 'Pendidikan (Sekolah & Perguruan Tinggi)', 1),
+    ('GOVERNMENT_SELECTION', 'Seleksi Instansi Pemerintah (ASN & Kedinasan)', 2),
+    ('CORPORATE', 'Korporasi & Rekrutmen (HRD / L&D)', 3),
+    ('PUBLIC_PROFESSIONAL', 'Publik, Bahasa & Kompetensi Profesional', 4),
+]
+
+DEMO_EDUCATION_LEVELS = [
+    ('SD', 'SD / MI', 'EDUCATION', 1),
+    ('SMP', 'SMP / MTs', 'EDUCATION', 2),
+    ('SMA_SMK', 'SMA / MA / SMK', 'EDUCATION', 3),
+    ('MAHASISWA', 'Mahasiswa / Perguruan Tinggi', 'EDUCATION', 4),
+    ('UMUM', 'Umum / Pelamar Seleksi', 'GOVERNMENT_SELECTION', 5),
+]
+
+DEMO_EXAM_TYPES = [
+    ('TRYOUT', 'Tryout / Simulasi', 1),
+    ('DIAGNOSTIC', 'Tes Diagnostik', 2),
+    ('INTERNAL_EXAM', 'Ujian Internal Institusi', 3),
+    ('PRE_TEST', 'Pre-Test', 4),
+    ('POST_TEST', 'Post-Test', 5),
+    ('REMEDIAL', 'Remedial', 6),
+    ('PLACEMENT', 'Tes Penempatan', 7),
+]
+
 DEMO_CATEGORIES = [
-    ('CPNS', 'CPNS (SKD & SKB)'),
-    ('UTBK', 'UTBK-SNBT'),
-    ('KEDINASAN', 'Sekolah Kedinasan'),
-    ('SD', 'Sekolah Dasar (SD)'),
-    ('SMP', 'Sekolah Menengah Pertama (SMP)'),
-    ('SMA', 'Sekolah Menengah Atas (SMA)'),
+    ('CPNS', 'CPNS (SKD & SKB)', 'GOVERNMENT_SELECTION', ['UMUM'], 1),
+    ('PPPK', 'PPPK', 'GOVERNMENT_SELECTION', ['UMUM'], 2),
+    ('UTBK', 'UTBK-SNBT', 'EDUCATION', ['SMA_SMK', 'MAHASISWA'], 3),
+    ('KEDINASAN', 'Sekolah Kedinasan', 'GOVERNMENT_SELECTION', ['SMA_SMK', 'UMUM'], 4),
+    ('TKA', 'Tes Kemampuan Akademik (TKA)', 'EDUCATION', ['SD', 'SMP', 'SMA_SMK'], 5),
+    ('UJIAN_SEKOLAH', 'Ujian Sekolah / Asesmen Internal', 'EDUCATION', ['SD', 'SMP', 'SMA_SMK'], 6),
+]
+
+DEMO_PROMPT_PROFILES = [
+    (
+        'CPNS_TWK',
+        'Persiapan SKD CPNS — TWK',
+        'CPNS',
+        'UMUM',
+        5,
+        False,
+        False,
+        1,
+        'Persiapan SKD CPNS - Tes Wawasan Kebangsaan (TWK): fokus pada penalaran kontekstual '
+        '(HOTS) seputar Nasionalisme, Integritas, Bela Negara, Pilar Negara, dan Bahasa Negara.',
+    ),
+    (
+        'CPNS_TIU',
+        'Persiapan SKD CPNS — TIU',
+        'CPNS',
+        'UMUM',
+        5,
+        False,
+        True,
+        2,
+        'Persiapan SKD CPNS - Tes Intelegensia Umum (TIU): fokus pada kemampuan verbal, numerik, '
+        'dan logika deduktif dengan tepat 1 kunci jawaban pasti.',
+    ),
+    (
+        'CPNS_TKP',
+        'Persiapan SKD CPNS — TKP (Skor 1–5)',
+        'CPNS',
+        'UMUM',
+        5,
+        True,
+        False,
+        3,
+        'Persiapan SKD CPNS - Tes Karakteristik Pribadi (TKP): sajikan studi kasus situasi kerja '
+        'dengan 5 opsi realistis/positif bergradasi skor 5, 4, 3, 2, dan 1.',
+    ),
+    (
+        'PPPK_MANAJERIAL',
+        'Persiapan PPPK — Kompetensi Manajerial & Sosial Kultural',
+        'PPPK',
+        'UMUM',
+        4,
+        False,
+        False,
+        4,
+        'Persiapan Seleksi Kompetensi PPPK: sajikan studi kasus perencanaan, koordinasi, '
+        'kepemimpinan, dan interaksi sosial keberagaman di lingkungan kerja.',
+    ),
+    (
+        'UTBK_SNBT',
+        'Persiapan UTBK-SNBT',
+        'UTBK',
+        'SMA_SMK',
+        5,
+        False,
+        True,
+        5,
+        'Persiapan UTBK-SNBT: penalaran kognitif tingkat tinggi (HOTS), literasi berbasis konteks '
+        'nyata, dan distraktor akademik yang masuk akal.',
+    ),
+    (
+        'KEDINASAN',
+        'Persiapan Sekolah Kedinasan',
+        'KEDINASAN',
+        'SMA_SMK',
+        5,
+        False,
+        True,
+        6,
+        'Persiapan seleksi sekolah kedinasan: soal akademik dan penalaran ketat dengan pembahasan '
+        'langkah demi langkah.',
+    ),
+    (
+        'TKA_SMA',
+        'Persiapan TKA — SMA/MA/SMK',
+        'TKA',
+        'SMA_SMK',
+        5,
+        False,
+        True,
+        7,
+        'Persiapan Tes Kemampuan Akademik (TKA) jenjang SMA/MA/SMK: fokus pada penguasaan konsep '
+        'akademik dan penalaran lintas topik sesuai mata pelajaran pilihan/wajib periode berlaku.',
+    ),
+    (
+        'UJIAN_SEKOLAH_SMP',
+        'Ujian Sekolah — SMP/MTs',
+        'UJIAN_SEKOLAH',
+        'SMP',
+        4,
+        False,
+        True,
+        8,
+        'Evaluasi internal / Ujian Sekolah jenjang SMP/MTs: pemahaman konsep, literasi numerasi, '
+        'dan pemecahan masalah bertahap.',
+    ),
+    (
+        'UJIAN_SEKOLAH_SD',
+        'Ujian Sekolah — SD/MI',
+        'UJIAN_SEKOLAH',
+        'SD',
+        4,
+        False,
+        False,
+        9,
+        'Evaluasi internal / Ujian Sekolah jenjang SD/MI: bahasa komunikatif, ramah anak, '
+        'dan kontekstual kehidupan sehari-hari.',
+    ),
 ]
 
 DEMO_EXAM_TITLE = 'Tryout Demo GIRAS 2026'
 CPNS_EXAM_TITLE = 'Tryout SKD CPNS 2026 (TWK • TIU • TKP)'
 UTBK_EXAM_TITLE = 'Tryout UTBK-SNBT 2026 (Literasi & Penalaran)'
+
+LEGACY_CPNS_PACKAGE_SUBTITLE = (
+    'Simulasi CAT BKN lengkap dengan bobot TKP 1-5 & passing grade subtest'
+)
+COMPLIANT_CPNS_PACKAGE_SUBTITLE = (
+    'Simulasi persiapan CAT SKD CPNS dengan bobot TKP 1-5 & evaluasi ambang batas subtest'
+)
+CPNS_SIMULATION_DISCLAIMER = (
+    'Simulasi persiapan mandiri SKD CPNS oleh GIRAS (bukan ujian resmi BKN '
+    'dan bukan jaminan kelulusan seleksi ASN).'
+)
+UTBK_SIMULATION_DISCLAIMER = (
+    'Simulasi persiapan mandiri UTBK-SNBT oleh GIRAS (bukan ujian resmi SNPMB '
+    'dan bukan jaminan kelulusan seleksi PTN).'
+)
 
 
 def _get_or_create_published_version(
@@ -58,6 +218,7 @@ def _get_or_create_published_version(
     explanation,
     options,
     category,
+    education_level=None,
     subject,
     topic,
     bank,
@@ -77,6 +238,7 @@ def _get_or_create_published_version(
             difficulty=difficulty,
             explanation=explanation,
             category=category,
+            education_level=education_level,
             subject=subject,
             topic=topic,
             author=author,
@@ -100,6 +262,7 @@ def _get_or_create_published_version(
             question_type=qtype,
             difficulty=difficulty,
             category=category,
+            education_level=education_level,
             subject=subject,
             topic=topic,
             author=author,
@@ -139,16 +302,91 @@ class Command(BaseCommand):
         author = users_by_name['author_demo']
         admin = users_by_name['admin_demo']
 
+        market_categories = {}
+        for code, name, order in DEMO_MARKET_CATEGORIES:
+            mc, _ = MarketCategory.objects.get_or_create(
+                code=code,
+                defaults={'name': name, 'display_order': order},
+            )
+            market_categories[code] = mc
+
+        education_levels = {}
+        for code, name, market_code, order in DEMO_EDUCATION_LEVELS:
+            lvl, _ = EducationLevel.objects.get_or_create(
+                code=code,
+                defaults={
+                    'name': name,
+                    'market_category': market_categories[market_code],
+                    'display_order': order,
+                },
+            )
+            education_levels[code] = lvl
+
+        exam_types = {}
+        for code, name, order in DEMO_EXAM_TYPES:
+            et, _ = ExamType.objects.get_or_create(
+                code=code,
+                defaults={'name': name, 'display_order': order},
+            )
+            exam_types[code] = et
+
         categories = {}
-        for code, name in DEMO_CATEGORIES:
-            cat, _ = AssessmentCategory.objects.get_or_create(code=code, defaults={'name': name})
+        for code, name, market_code, level_codes, order in DEMO_CATEGORIES:
+            cat, _ = AssessmentCategory.objects.get_or_create(
+                code=code,
+                defaults={
+                    'name': name,
+                    'market_category': market_categories[market_code],
+                    'display_order': order,
+                },
+            )
+            if cat.market_category_id is None:
+                cat.market_category = market_categories[market_code]
+                cat.display_order = order
+                cat.save(update_fields=['market_category', 'display_order', 'updated_at'])
+            cat.education_levels.add(*(education_levels[lc] for lc in level_codes))
             categories[code] = cat
+
+        for (
+            p_code,
+            p_name,
+            p_cat_code,
+            p_lvl_code,
+            p_opt_count,
+            p_weighted,
+            p_katex,
+            p_order,
+            p_guideline,
+        ) in DEMO_PROMPT_PROFILES:
+            ExamPromptProfile.objects.get_or_create(
+                code=p_code,
+                defaults={
+                    'name': p_name,
+                    'exam_category': categories[p_cat_code],
+                    'education_level': education_levels[p_lvl_code],
+                    'default_option_count': p_opt_count,
+                    'default_weighted_scoring': p_weighted,
+                    'default_use_katex': p_katex,
+                    'display_order': p_order,
+                    'guideline': p_guideline,
+                },
+            )
 
         subject, _ = Subject.objects.get_or_create(
             code='DEMO-MAT',
             defaults={'name': 'Matematika & Penalaran'},
         )
-        subject.categories.add(categories['CPNS'], categories['UTBK'], categories['SMA'])
+        subject.categories.add(
+            categories['CPNS'],
+            categories['UTBK'],
+            categories['TKA'],
+            categories['UJIAN_SEKOLAH'],
+        )
+        subject.education_levels.add(
+            education_levels['SMP'],
+            education_levels['SMA_SMK'],
+            education_levels['UMUM'],
+        )
         topic, _ = Topic.objects.get_or_create(
             subject=subject,
             code='DEMO-ALG',
@@ -171,7 +409,8 @@ class Command(BaseCommand):
                 {'text': '7', 'is_correct': False},
                 {'text': '9', 'is_correct': False},
             ],
-            category=categories['SMA'],
+            category=categories['UJIAN_SEKOLAH'],
+            education_level=education_levels['SMA_SMK'],
             subject=subject,
             topic=topic,
             bank=bank,
@@ -189,7 +428,8 @@ class Command(BaseCommand):
                 {'text': '7', 'is_correct': True},
                 {'text': '9', 'is_correct': False},
             ],
-            category=categories['SMP'],
+            category=categories['UJIAN_SEKOLAH'],
+            education_level=education_levels['SMP'],
             subject=subject,
             topic=topic,
             bank=bank,
@@ -202,7 +442,8 @@ class Command(BaseCommand):
             difficulty=Question.Difficulty.MEDIUM,
             explanation='Mean adalah jumlah seluruh nilai dibagi banyaknya data; median adalah nilai tengah setelah data diurutkan.',
             options=[],
-            category=categories['SMA'],
+            category=categories['UJIAN_SEKOLAH'],
+            education_level=education_levels['SMA_SMK'],
             subject=subject,
             topic=topic,
             bank=bank,
@@ -214,10 +455,14 @@ class Command(BaseCommand):
             title=DEMO_EXAM_TITLE,
             defaults={
                 'description': 'Paket demo campuran pilihan ganda, kompleks, dan esai.',
-                'category': categories['SMA'],
+                'category': categories['UJIAN_SEKOLAH'],
+                'market_category': market_categories['EDUCATION'],
+                'education_level': education_levels['SMA_SMK'],
+                'exam_type': exam_types['DIAGNOSTIC'],
                 'duration': 30,
                 'is_active': True,
                 'is_free': True,
+                'assessment_status': AssessmentStatus.PREPARATION_SIMULATION,
             },
         )
         if not demo_exam.revisions.filter(status=AssessmentRevision.Status.PUBLISHED).exists():
@@ -310,11 +555,16 @@ class Command(BaseCommand):
         cpns_exam, _ = Exam.objects.get_or_create(
             title=CPNS_EXAM_TITLE,
             defaults={
-                'description': 'Simulasi CAT SKD CPNS lengkap dengan subtest TWK, TIU, TKP (bobot opsi 1-5) dan passing grade per subtest.',
+                'description': 'Simulasi persiapan CAT SKD CPNS dengan subtest TWK, TIU, TKP (bobot opsi 1-5) dan evaluasi ambang batas per subtest.',
                 'category': categories['CPNS'],
+                'market_category': market_categories['GOVERNMENT_SELECTION'],
+                'education_level': education_levels['UMUM'],
+                'exam_type': exam_types['TRYOUT'],
                 'duration': 45,
                 'is_active': True,
                 'is_free': True,
+                'assessment_status': AssessmentStatus.PREPARATION_SIMULATION,
+                'disclaimer_text': CPNS_SIMULATION_DISCLAIMER,
             },
         )
         if not cpns_exam.revisions.filter(status=AssessmentRevision.Status.PUBLISHED).exists():
@@ -398,12 +648,17 @@ class Command(BaseCommand):
         utbk_exam, _ = Exam.objects.get_or_create(
             title=UTBK_EXAM_TITLE,
             defaults={
-                'description': 'Simulasi UTBK-SNBT dengan wacana stimulus bersama dan soal isian numerik otomatis.',
+                'description': 'Simulasi persiapan UTBK-SNBT dengan wacana stimulus bersama dan soal isian numerik otomatis.',
                 'category': categories['UTBK'],
+                'market_category': market_categories['EDUCATION'],
+                'education_level': education_levels['SMA_SMK'],
+                'exam_type': exam_types['TRYOUT'],
                 'duration': 40,
                 'is_active': True,
                 'is_free': True,
                 'shuffle_options': True,
+                'assessment_status': AssessmentStatus.PREPARATION_SIMULATION,
+                'disclaimer_text': UTBK_SIMULATION_DISCLAIMER,
             },
         )
         if not utbk_exam.revisions.filter(status=AssessmentRevision.Status.PUBLISHED).exists():
@@ -431,7 +686,10 @@ class Command(BaseCommand):
                 'title': 'Starter Tryout & Diagnostic Test Gratis',
                 'subtitle': 'Cocok untuk mencoba simulasi CAT GIRAS tanpa biaya',
                 'description': 'Akses gratis simulasi pilihan ganda, kompleks, dan esai lengkap dengan rapor skor otomatis.',
-                'category': categories['SMA'],
+                'category': categories['UJIAN_SEKOLAH'],
+                'market_category': market_categories['EDUCATION'],
+                'education_level': education_levels['SMA_SMK'],
+                'exam_type': exam_types['DIAGNOSTIC'],
                 'badge': 'GRATIS',
                 'highlights': [
                     'Akses langsung tanpa pembayaran',
@@ -443,6 +701,7 @@ class Command(BaseCommand):
                 'is_active': True,
                 'is_featured': False,
                 'display_order': 1,
+                'assessment_status': AssessmentStatus.PREPARATION_SIMULATION,
             },
         )
         pkg_starter.exams.add(demo_exam)
@@ -452,14 +711,17 @@ class Command(BaseCommand):
             defaults={
                 'slug': 'paket-tryout-skd-cpns-2026',
                 'title': 'Paket Intensif SKD CPNS 2026 (TWK • TIU • TKP)',
-                'subtitle': 'Simulasi CAT BKN lengkap dengan bobot TKP 1-5 & passing grade subtest',
-                'description': 'Latihan terstruktur SKD CPNS dengan rapor per subtest, pembahasan detail, dan peringkat nasional.',
+                'subtitle': COMPLIANT_CPNS_PACKAGE_SUBTITLE,
+                'description': 'Latihan terstruktur SKD CPNS dengan ringkasan skor per subtest, pembahasan detail, dan peringkat simulasi.',
                 'category': categories['CPNS'],
+                'market_category': market_categories['GOVERNMENT_SELECTION'],
+                'education_level': education_levels['UMUM'],
+                'exam_type': exam_types['TRYOUT'],
                 'badge': 'BEST SELLER',
                 'highlights': [
                     'Subtest lengkap TWK, TIU & TKP (bobot opsi 1-5)',
-                    'Evaluasi ambang batas (passing grade) per subtest',
-                    'Peringkat nasional & pembahasan lengkap',
+                    'Evaluasi ambang batas (passing grade) simulasi per subtest',
+                    'Peringkat simulasi & pembahasan lengkap',
                     'Masa aktif akses 12 bulan',
                 ],
                 'price_idr': 49000,
@@ -468,8 +730,14 @@ class Command(BaseCommand):
                 'is_active': True,
                 'is_featured': True,
                 'display_order': 2,
+                'assessment_status': AssessmentStatus.PREPARATION_SIMULATION,
+                'disclaimer_text': CPNS_SIMULATION_DISCLAIMER,
             },
         )
+        if pkg_cpns.subtitle == LEGACY_CPNS_PACKAGE_SUBTITLE:
+            pkg_cpns.subtitle = COMPLIANT_CPNS_PACKAGE_SUBTITLE
+            pkg_cpns.disclaimer_text = pkg_cpns.disclaimer_text or CPNS_SIMULATION_DISCLAIMER
+            pkg_cpns.save(update_fields=['subtitle', 'disclaimer_text', 'updated_at'])
         pkg_cpns.exams.add(cpns_exam)
 
         pkg_utbk, _ = TryoutPackage.objects.get_or_create(
@@ -477,9 +745,12 @@ class Command(BaseCommand):
             defaults={
                 'slug': 'paket-tryout-utbk-snbt-2026',
                 'title': 'Paket Super Intensif UTBK-SNBT 2026',
-                'subtitle': 'Literasi, Penalaran Matematika (KaTeX) & wacana stimulus bersama',
+                'subtitle': 'Simulasi persiapan Literasi, Penalaran Matematika (KaTeX) & wacana stimulus bersama',
                 'description': 'Dirancang untuk siswa SMA/SMK/MA persiapan masuk PTN dengan soal wacana dan numerik otomatis.',
                 'category': categories['UTBK'],
+                'market_category': market_categories['EDUCATION'],
+                'education_level': education_levels['SMA_SMK'],
+                'exam_type': exam_types['TRYOUT'],
                 'badge': 'POPULER UTBK',
                 'highlights': [
                     'Wacana stimulus bersama & soal numerik otomatis',
@@ -493,6 +764,8 @@ class Command(BaseCommand):
                 'is_active': True,
                 'is_featured': True,
                 'display_order': 3,
+                'assessment_status': AssessmentStatus.PREPARATION_SIMULATION,
+                'disclaimer_text': UTBK_SIMULATION_DISCLAIMER,
             },
         )
         pkg_utbk.exams.add(utbk_exam)

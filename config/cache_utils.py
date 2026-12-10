@@ -24,9 +24,26 @@ def _bump_version(key: str) -> int:
         return 2
 
 
-def get_public_catalog_cache_key(category: str, search: str, pricing: str) -> str:
+def get_public_catalog_cache_key(
+    category: str,
+    search: str,
+    pricing: str,
+    market_category: str = '',
+    education_level: str = '',
+    exam_type: str = '',
+) -> str:
     ver = _get_version(CATALOG_VERSION_KEY)
-    return f'giras:catalog:v{ver}:c={category.lower()}:s={search.lower()}:p={pricing.lower()}'
+    return (
+        f'giras:catalog:v{ver}:c={category.lower()}:s={search.lower()}:p={pricing.lower()}'
+        f':m={market_category.lower()}:e={education_level.lower()}:t={exam_type.lower()}'
+    )
+
+
+def get_taxonomy_cache_key(market_category: str = '', education_level: str = '') -> str:
+    ver = _get_version(CATALOG_VERSION_KEY)
+    return (
+        f'giras:taxonomy:v{ver}:m={market_category.lower()}:e={education_level.lower()}'
+    )
 
 
 def invalidate_public_catalog_cache() -> None:

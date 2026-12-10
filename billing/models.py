@@ -2,6 +2,8 @@ from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
+from exams.models import DEFAULT_DISCLAIMERS, AssessmentStatus
+
 
 class TryoutPackage(models.Model):
     code = models.CharField(max_length=50, unique=True)
@@ -11,6 +13,27 @@ class TryoutPackage(models.Model):
     description = models.TextField(blank=True)
     category = models.ForeignKey(
         'questions.AssessmentCategory',
+        on_delete=models.SET_NULL,
+        related_name='packages',
+        null=True,
+        blank=True,
+    )
+    market_category = models.ForeignKey(
+        'questions.MarketCategory',
+        on_delete=models.SET_NULL,
+        related_name='packages',
+        null=True,
+        blank=True,
+    )
+    education_level = models.ForeignKey(
+        'questions.EducationLevel',
+        on_delete=models.SET_NULL,
+        related_name='packages',
+        null=True,
+        blank=True,
+    )
+    exam_type = models.ForeignKey(
+        'questions.ExamType',
         on_delete=models.SET_NULL,
         related_name='packages',
         null=True,
@@ -39,6 +62,17 @@ class TryoutPackage(models.Model):
     is_active = models.BooleanField(default=True)
     is_featured = models.BooleanField(default=False)
     display_order = models.PositiveIntegerField(default=0)
+    assessment_status = models.CharField(
+        max_length=30,
+        choices=AssessmentStatus.choices,
+        default=AssessmentStatus.PREPARATION_SIMULATION,
+        help_text='Klasifikasi status paket sesuai aturan konten (Bagian 14).',
+    )
+    disclaimer_text = models.TextField(
+        blank=True,
+        default='',
+        help_text='Catatan batasan/disclaimer khusus paket (kosongkan untuk memakai disclaimer standar).',
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -51,6 +85,12 @@ class TryoutPackage(models.Model):
     @property
     def is_free(self) -> bool:
         return self.price_idr == 0
+
+    def get_effective_disclaimer(self) -> str:
+        custom = (self.disclaimer_text or '').strip()
+        if custom:
+            return custom
+        return DEFAULT_DISCLAIMERS.get(self.assessment_status, '')
 
     def __str__(self):
         return f'{self.code} - {self.title}'
@@ -130,6 +170,7 @@ class Order(models.Model):
         PAID = 'PAID', 'Lunas / Aktif'
         EXPIRED = 'EXPIRED', 'Kedaluwarsa'
         CANCELLED = 'CANCELLED', 'Dibatalkan'
+        REFUNDED = 'REFUNDED', 'Dikembalikan (Refund)'
         FAILED = 'FAILED', 'Gagal'
 
     class PaymentProvider(models.TextChoices):

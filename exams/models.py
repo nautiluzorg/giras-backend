@@ -1,6 +1,33 @@
+from decimal import Decimal
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
+
+
+class AssessmentStatus(models.TextChoices):
+    OFFICIAL_REGULATION = 'OFFICIAL_REGULATION', 'Resmi / Berdasarkan Regulasi'
+    PREPARATION_SIMULATION = 'PREPARATION_SIMULATION', 'Simulasi Persiapan'
+    INSTITUTIONAL_INTERNAL = 'INSTITUTIONAL_INTERNAL', 'Ujian Internal Institusi'
+    ORGANIZATION_CUSTOM = 'ORGANIZATION_CUSTOM', 'Asesmen Buatan Organisasi'
+
+
+DEFAULT_DISCLAIMERS = {
+    AssessmentStatus.PREPARATION_SIMULATION: (
+        'Simulasi persiapan/latihan independen GIRAS; bukan ujian resmi, '
+        'bukan sertifikasi resmi, dan bukan jaminan kelulusan.'
+    ),
+    AssessmentStatus.INSTITUTIONAL_INTERNAL: (
+        'Ujian internal yang diselenggarakan oleh satuan pendidikan/institusi terkait.'
+    ),
+    AssessmentStatus.ORGANIZATION_CUSTOM: (
+        'Asesmen yang disusun dan dikelola oleh organisasi penyelenggara.'
+    ),
+    AssessmentStatus.OFFICIAL_REGULATION: (
+        'Disusun mengacu pada regulasi/ketentuan resmi periode terkait; '
+        'verifikasi pengumuman resmi penyelenggara secara berkala.'
+    ),
+}
 
 
 class Exam(models.Model):
@@ -8,6 +35,27 @@ class Exam(models.Model):
     description = models.TextField(blank=True)
     category = models.ForeignKey(
         'questions.AssessmentCategory',
+        on_delete=models.SET_NULL,
+        related_name='exams',
+        null=True,
+        blank=True,
+    )
+    market_category = models.ForeignKey(
+        'questions.MarketCategory',
+        on_delete=models.SET_NULL,
+        related_name='exams',
+        null=True,
+        blank=True,
+    )
+    education_level = models.ForeignKey(
+        'questions.EducationLevel',
+        on_delete=models.SET_NULL,
+        related_name='exams',
+        null=True,
+        blank=True,
+    )
+    exam_type = models.ForeignKey(
+        'questions.ExamType',
         on_delete=models.SET_NULL,
         related_name='exams',
         null=True,
@@ -43,9 +91,86 @@ class Exam(models.Model):
         default=False,
         help_text='Jika aktif dan max_violations > 0, ujian otomatis dikumpulkan saat batas tercapai.',
     )
+    access_token = models.CharField(
+        max_length=32,
+        blank=True,
+        default='',
+        help_text='Token akses opsional di tingkat ujian (kosongkan jika tidak memerlukan token).',
+    )
+    assessment_status = models.CharField(
+        max_length=30,
+        choices=AssessmentStatus.choices,
+        default=AssessmentStatus.PREPARATION_SIMULATION,
+        help_text='Klasifikasi status asesmen sesuai aturan konten (Bagian 14).',
+    )
+    disclaimer_text = models.TextField(
+        blank=True,
+        default='',
+        help_text='Catatan batasan/disclaimer khusus (kosongkan untuk memakai disclaimer standar).',
+    )
+
+    def get_effective_disclaimer(self) -> str:
+        custom = (self.disclaimer_text or '').strip()
+        if custom:
+            return custom
+        return DEFAULT_DISCLAIMERS.get(self.assessment_status, '')
 
     def __str__(self):
         return self.title
+
+
+class ExamSession(models.Model):
+    """Scheduled execution window for an Exam with optional access token & capacity."""
+
+    class SessionStatus(models.TextChoices):
+        SCHEDULED = 'SCHEDULED', 'Scheduled'
+        OPEN = 'OPEN', 'Open'
+        CLOSED = 'CLOSED', 'Closed'
+        CANCELLED = 'CANCELLED', 'Cancelled'
+
+    exam = models.ForeignKey(
+        Exam,
+        on_delete=models.CASCADE,
+        related_name='sessions',
+    )
+    title = models.CharField(max_length=200)
+    code = models.CharField(max_length=50, unique=True)
+    access_token = models.CharField(
+        max_length=32,
+        blank=True,
+        default='',
+        help_text='Token akses opsional untuk masuk sesi ujian (case-insensitive).',
+    )
+    starts_at = models.DateTimeField(null=True, blank=True)
+    ends_at = models.DateTimeField(null=True, blank=True)
+    max_participants = models.PositiveIntegerField(
+        default=0,
+        help_text='0 berarti kapasitas peserta sesi tidak dibatasi.',
+    )
+    session_status = models.CharField(
+        max_length=20,
+        choices=SessionStatus.choices,
+        default=SessionStatus.OPEN,
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='created_exam_sessions',
+        null=True,
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-starts_at', '-id']
+        indexes = [
+            models.Index(fields=['exam', 'session_status'], name='idx_exsession_exam_status'),
+            models.Index(fields=['starts_at', 'ends_at'], name='idx_exsession_window'),
+        ]
+
+    def __str__(self):
+        return f'{self.code} - {self.title}'
 
 
 class ExamEnrollment(models.Model):
@@ -93,6 +218,18 @@ class ExamEnrollment(models.Model):
 class AssessmentBlueprint(models.Model):
     code = models.CharField(max_length=50, unique=True)
     name = models.CharField(max_length=200)
+    version_label = models.CharField(
+        max_length=50,
+        blank=True,
+        default='',
+        help_text='Label versi kisi-kisi/blueprint (mis. v2026.1).',
+    )
+    regulation_reference = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        help_text='Rujukan kurikulum/regulasi kisi-kisi terkait.',
+    )
     description = models.TextField(blank=True)
     category = models.ForeignKey(
         'questions.AssessmentCategory',
@@ -159,6 +296,18 @@ class BlueprintRule(models.Model):
     )
     difficulty_code = models.CharField(max_length=20, blank=True)
     question_type = models.CharField(max_length=30, blank=True)
+    section_code = models.CharField(
+        max_length=50,
+        blank=True,
+        default='',
+        help_text='Kode section opsional saat menyusun draft revisi (mis. TWK, TIU, TKP).',
+    )
+    section_name = models.CharField(
+        max_length=200,
+        blank=True,
+        default='',
+        help_text='Nama section opsional saat menyusun draft revisi.',
+    )
     quantity = models.PositiveIntegerField()
     weight = models.DecimalField(max_digits=8, decimal_places=3, default=1)
     selection_strategy = models.CharField(
@@ -304,6 +453,12 @@ class AssessmentSectionSnapshot(models.Model):
         choices=ScoringMethod.choices,
         default=ScoringMethod.STANDARD,
     )
+    penalty_per_wrong = models.DecimalField(
+        max_digits=8,
+        decimal_places=3,
+        default=Decimal('0.000'),
+        help_text='Pengurangan skor per jawaban salah ketika scoring_method=PENALTY.',
+    )
     frozen_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -374,6 +529,13 @@ class AssessmentItemSnapshot(models.Model):
     )
     question_order = models.PositiveIntegerField()
     weight = models.DecimalField(max_digits=8, decimal_places=3, default=1)
+    penalty_per_wrong = models.DecimalField(
+        max_digits=8,
+        decimal_places=3,
+        null=True,
+        blank=True,
+        help_text='Override pengurangan skor per jawaban salah (kosongkan untuk mengikuti section).',
+    )
     scoring_rule = models.CharField(max_length=50, default='SINGLE_CORRECT')
     question_type_snapshot = models.CharField(max_length=30, default='SINGLE_CHOICE')
     question_text_snapshot = models.TextField()

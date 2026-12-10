@@ -1,4 +1,5 @@
-from drf_spectacular.utils import extend_schema
+from django.db.models import Q
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -6,13 +7,21 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from config.pagination import (
+    PAGINATION_OPENAPI_PARAMETERS,
+    paginate_response,
+    paginated_serializer_class,
+)
+from config.permissions import IsAdminRole
 from config.throttles import (
     LoginRateThrottle,
     PasswordResetRateThrottle,
     RegistrationRateThrottle,
 )
 
+from .models import AuditLog
 from .serializers import (
+    AuditLogSerializer,
     ChangePasswordInputSerializer,
     DeactivateAccountInputSerializer,
     LogoutInputSerializer,
@@ -32,6 +41,7 @@ from .services import (
     register_participant,
     request_password_reset,
     send_verification_email,
+    update_participant_profile,
     verify_email_token,
 )
 
@@ -80,16 +90,10 @@ class MyProfileAPIView(APIView):
         serializer = UpdateMyProfileInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        profile = get_or_create_profile(request.user)
-        for field, value in serializer.validated_data.items():
-            setattr(profile, field, value)
-        profile.save()
-
-        if 'full_name' in serializer.validated_data:
-            parts = profile.full_name.strip().split(' ', 1)
-            request.user.first_name = parts[0][:150] if parts and parts[0] else ''
-            request.user.last_name = parts[1][:150] if len(parts) > 1 else ''
-            request.user.save(update_fields=['first_name', 'last_name'])
+        try:
+            update_participant_profile(request.user, serializer.validated_data)
+        except AccountError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         return Response(UserProfileResponseSerializer.from_user(request.user))
 
@@ -228,3 +232,56 @@ class LogoutAPIView(APIView):
             except TokenError:
                 pass
         return Response({'detail': 'Sesi berhasil diakhiri.'}, status=status.HTTP_200_OK)
+
+
+PaginatedAuditLogSerializer = paginated_serializer_class(
+    AuditLogSerializer,
+    'PaginatedAuditLogList',
+)
+
+
+class AdminAuditLogListAPIView(APIView):
+    permission_classes = [IsAdminRole]
+
+    @extend_schema(
+        operation_id='admin_audit_logs_list',
+        parameters=[
+            *PAGINATION_OPENAPI_PARAMETERS,
+            OpenApiParameter(name='action', type=str, required=False),
+            OpenApiParameter(name='target_type', type=str, required=False),
+            OpenApiParameter(name='target_id', type=str, required=False),
+            OpenApiParameter(name='actor_id', type=int, required=False),
+            OpenApiParameter(name='search', type=str, required=False),
+        ],
+        responses={200: PaginatedAuditLogSerializer},
+    )
+    def get(self, request):
+        qs = AuditLog.objects.select_related('actor').order_by('-created_at', '-id')
+
+        action = (request.query_params.get('action') or '').strip()
+        if action:
+            qs = qs.filter(action__iexact=action)
+
+        target_type = (request.query_params.get('target_type') or '').strip()
+        if target_type:
+            qs = qs.filter(target_type__iexact=target_type)
+
+        target_id = (request.query_params.get('target_id') or '').strip()
+        if target_id:
+            qs = qs.filter(target_id=target_id)
+
+        actor_id = (request.query_params.get('actor_id') or '').strip()
+        if actor_id.isdigit():
+            qs = qs.filter(actor_id=int(actor_id))
+
+        search = (request.query_params.get('search') or '').strip()
+        if search:
+            qs = qs.filter(
+                Q(summary__icontains=search)
+                | Q(target_type__icontains=search)
+                | Q(target_id__icontains=search)
+                | Q(request_id__icontains=search)
+                | Q(actor__username__icontains=search)
+            )
+
+        return paginate_response(request, qs, AuditLogSerializer, view=self)

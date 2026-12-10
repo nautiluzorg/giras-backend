@@ -7,13 +7,18 @@ from .models import (
     CognitiveFramework,
     CognitiveLevel,
     Competency,
+    EducationLevel,
+    ExamPromptProfile,
+    ExamType,
     KnowledgeDimension,
     LearningIndicator,
     LearningObjective,
+    MarketCategory,
     Question,
     QuestionAuditLog,
     QuestionBank,
     QuestionBankItem,
+    QuestionIssueReport,
     QuestionOption,
     QuestionReview,
     QuestionSource,
@@ -87,6 +92,7 @@ class QuestionOptionInline(admin.TabularInline):
 class QuestionAdmin(admin.ModelAdmin):
     list_display = (
         'id',
+        'code',
         'exam',
         'order',
         'question_type',
@@ -100,12 +106,14 @@ class QuestionAdmin(admin.ModelAdmin):
         'difficulty',
         'is_ai_generated',
         'category',
+        'education_level',
         'subject',
     )
-    search_fields = ('question_text', 'exam__title')
+    search_fields = ('code', 'question_text', 'exam__title')
     autocomplete_fields = (
         'exam',
         'category',
+        'education_level',
         'subject',
         'topic',
         'subtopic',
@@ -163,7 +171,16 @@ class QuestionVersionAdmin(admin.ModelAdmin):
         'is_ai_generated',
     )
     search_fields = ('question_text', 'question__question_text')
-    autocomplete_fields = ('question', 'author', 'category', 'subject', 'topic', 'subtopic', 'source')
+    autocomplete_fields = (
+        'question',
+        'author',
+        'category',
+        'education_level',
+        'subject',
+        'topic',
+        'subtopic',
+        'source',
+    )
     filter_horizontal = ('competencies', 'learning_objectives', 'learning_indicators', 'tags')
     inlines = (QuestionVersionOptionInline,)
 
@@ -203,11 +220,69 @@ class QuestionAuditLogAdmin(admin.ModelAdmin):
     readonly_fields = ('created_at',)
 
 
-@admin.register(AssessmentCategory)
-class AssessmentCategoryAdmin(admin.ModelAdmin):
-    list_display = ('code', 'name', 'is_active')
+@admin.register(QuestionIssueReport)
+class QuestionIssueReportAdmin(admin.ModelAdmin):
+    list_display = (
+        'id',
+        'question',
+        'question_version',
+        'issue_type',
+        'report_status',
+        'reported_by',
+        'resolved_by',
+        'created_at',
+    )
+    list_filter = ('report_status', 'issue_type', 'created_at')
+    search_fields = ('question__code', 'description', 'resolution_notes', 'reported_by__username')
+    autocomplete_fields = ('question', 'question_version', 'reported_by', 'resolved_by')
+    readonly_fields = ('created_at', 'updated_at', 'resolved_at')
+
+
+@admin.register(MarketCategory)
+class MarketCategoryAdmin(admin.ModelAdmin):
+    list_display = ('code', 'name', 'display_order', 'is_active')
     list_filter = ('is_active',)
     search_fields = ('code', 'name')
+
+
+@admin.register(EducationLevel)
+class EducationLevelAdmin(admin.ModelAdmin):
+    list_display = ('code', 'name', 'market_category', 'display_order', 'is_active')
+    list_filter = ('is_active', 'market_category')
+    search_fields = ('code', 'name')
+    autocomplete_fields = ('market_category',)
+
+
+@admin.register(ExamType)
+class ExamTypeAdmin(admin.ModelAdmin):
+    list_display = ('code', 'name', 'display_order', 'is_active')
+    list_filter = ('is_active',)
+    search_fields = ('code', 'name')
+
+
+@admin.register(AssessmentCategory)
+class AssessmentCategoryAdmin(admin.ModelAdmin):
+    list_display = ('code', 'name', 'market_category', 'display_order', 'is_active')
+    list_filter = ('is_active', 'market_category')
+    search_fields = ('code', 'name')
+    autocomplete_fields = ('market_category',)
+    filter_horizontal = ('education_levels',)
+
+
+@admin.register(ExamPromptProfile)
+class ExamPromptProfileAdmin(admin.ModelAdmin):
+    list_display = (
+        'code',
+        'name',
+        'exam_category',
+        'education_level',
+        'default_option_count',
+        'default_weighted_scoring',
+        'is_active',
+    )
+    list_filter = ('is_active', 'default_weighted_scoring', 'exam_category', 'education_level')
+    search_fields = ('code', 'name', 'guideline')
+    autocomplete_fields = ('exam_category', 'education_level')
 
 
 @admin.register(Subject)
@@ -215,7 +290,7 @@ class SubjectAdmin(admin.ModelAdmin):
     list_display = ('code', 'name', 'is_active')
     list_filter = ('is_active',)
     search_fields = ('code', 'name')
-    filter_horizontal = ('categories',)
+    filter_horizontal = ('categories', 'education_levels')
 
 
 @admin.register(Topic)
@@ -280,9 +355,9 @@ class KnowledgeDimensionAdmin(admin.ModelAdmin):
 
 @admin.register(QuestionSource)
 class QuestionSourceAdmin(admin.ModelAdmin):
-    list_display = ('name', 'source_type', 'created_at')
-    list_filter = ('source_type',)
-    search_fields = ('name', 'citation')
+    list_display = ('name', 'source_type', 'rights_owner', 'license_type', 'created_at')
+    list_filter = ('source_type', 'license_type')
+    search_fields = ('name', 'rights_owner', 'citation')
 
 
 @admin.register(Tag)

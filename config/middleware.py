@@ -1,4 +1,5 @@
 import contextvars
+import ipaddress
 import logging
 import re
 import time
@@ -7,6 +8,10 @@ import uuid
 from django.conf import settings
 
 _request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar('request_id', default='-')
+_client_ip_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    'client_ip',
+    default=None,
+)
 _SAFE_REQUEST_ID_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 
 logger = logging.getLogger('giras.request')
@@ -14,6 +19,37 @@ logger = logging.getLogger('giras.request')
 
 def get_current_request_id() -> str:
     return _request_id_var.get()
+
+
+def get_current_client_ip() -> str | None:
+    return _client_ip_var.get()
+
+
+def validate_ip_address(value: str | None) -> str | None:
+    """Return normalized IP string if valid IPv4/IPv6, otherwise None."""
+    if not value:
+        return None
+    cleaned = str(value).strip()
+    if not cleaned:
+        return None
+    try:
+        return str(ipaddress.ip_address(cleaned))
+    except ValueError:
+        return None
+
+
+def extract_validated_client_ip(request) -> str | None:
+    """Extract and validate client IP from X-Forwarded-For or REMOTE_ADDR."""
+    if request is None:
+        return None
+    meta = getattr(request, 'META', None) or {}
+    forwarded = (meta.get('HTTP_X_FORWARDED_FOR') or '').strip()
+    if forwarded:
+        first_ip = forwarded.split(',')[0].strip()
+        valid_forwarded = validate_ip_address(first_ip)
+        if valid_forwarded:
+            return valid_forwarded
+    return validate_ip_address(meta.get('REMOTE_ADDR'))
 
 
 class RequestIDLogFilter(logging.Filter):
@@ -39,6 +75,7 @@ class RequestIDAndTimingMiddleware:
 
         request.request_id = request_id
         token = _request_id_var.set(request_id)
+        ip_token = _client_ip_var.set(extract_validated_client_ip(request))
         started = time.perf_counter()
         try:
             response = self.get_response(request)
@@ -54,6 +91,7 @@ class RequestIDAndTimingMiddleware:
                     duration_ms,
                     user_id,
                 )
+            _client_ip_var.reset(ip_token)
             _request_id_var.reset(token)
 
         response['X-Request-ID'] = request_id

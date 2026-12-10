@@ -23,12 +23,27 @@ def ensure_default_roles() -> list[Group]:
     return groups
 
 
-def assign_role(user, role_name: str) -> Group:
-    """Assign a standard RBAC role group to a user."""
+def assign_role(user, role_name: str, *, actor=None) -> Group:
+    """Assign a standard RBAC role group to a user (optionally audited when actor is provided)."""
     if role_name not in ALL_ROLES:
         raise ValueError(f'Role tidak dikenal: {role_name}.')
     group, _ = Group.objects.get_or_create(name=role_name)
+    already_assigned = user.groups.filter(pk=group.pk).exists()
+    before_roles = get_user_roles(user) if (actor is not None and not already_assigned) else None
     user.groups.add(group)
+    if actor is not None and not already_assigned:
+        from accounts.audit import record_audit_log
+        from accounts.models import AuditLog
+
+        record_audit_log(
+            actor=actor,
+            action=AuditLog.Action.ROLE_ASSIGNED,
+            target_type='User',
+            target_id=user.pk,
+            summary=f'Role {role_name} diberikan kepada user #{user.pk}',
+            before_data={'roles': before_roles},
+            after_data={'roles': get_user_roles(user), 'assigned_role': role_name},
+        )
     return group
 
 

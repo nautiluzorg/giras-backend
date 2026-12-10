@@ -14,7 +14,15 @@ from config.permissions import (
     ensure_default_roles,
 )
 
-from .models import AssessmentCategory, QuestionVersion
+from .models import (
+    AssessmentCategory,
+    EducationLevel,
+    QuestionAuditLog,
+    QuestionStatusHistory,
+    QuestionVersion,
+    Subject,
+    Topic,
+)
 
 User = get_user_model()
 
@@ -144,3 +152,56 @@ class QuestionBulkImportTests(APITestCase):
         self.assertEqual(ver.workflow_status, QuestionVersion.WorkflowStatus.PUBLISHED)
         correct_texts = list(ver.options.filter(is_correct=True).values_list('option_text', flat=True))
         self.assertEqual(correct_texts, ['2', '4'])
+
+    def test_import_csv_records_audit_log_optional_metadata_and_full_difficulty_error(self):
+        lvl = EducationLevel.objects.create(code='SMA_SMK', name='SMA / MA / SMK')
+        subj = Subject.objects.create(code='MAT-IMP', name='Matematika')
+        topic = Topic.objects.create(subject=subj, code='ALG-IMP', name='Aljabar')
+
+        csv_body = (
+            'question_text,question_type,difficulty,category_code,'
+            'option_a,option_b,correct_options,explanation,'
+            'question_code,education_level_code,subject_code,topic_code,source_name,estimated_time_seconds\n'
+            '"Hasil 3 + 4?",SINGLE_CHOICE,VERY_EASY,UTBK,6,7,B,"3+4=7",'
+            'IMP-UTBK-001,SMA_SMK,MAT-IMP,ALG-IMP,"Bank Soal Internal",75\n'
+            '"Soal level tidak valid",SINGLE_CHOICE,IMPOSSIBLE,UTBK,1,2,A,"",'
+            'IMP-UTBK-002,SMA_SMK,MAT-IMP,ALG-IMP,"Bank Soal Internal",60\n'
+        ).encode('utf-8')
+        upload = SimpleUploadedFile('metadata_import.csv', csv_body, content_type='text/csv')
+        res = self.author_client.post(
+            '/api/questions/import/',
+            data={'file': upload},
+            format='multipart',
+        )
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.data['created_count'], 1)
+        self.assertEqual(res.data['failed_count'], 1)
+        # Error message dynamically lists all 5 difficulty levels including VERY_HARD
+        self.assertIn('VERY_HARD', res.data['errors'][0]['message'])
+
+        ver = QuestionVersion.objects.select_related(
+            'question', 'education_level', 'subject', 'topic', 'source'
+        ).get(pk=res.data['created_version_ids'][0])
+        self.assertEqual(ver.question.code, 'IMP-UTBK-001')
+        self.assertEqual(ver.education_level_id, lvl.id)
+        self.assertEqual(ver.subject_id, subj.id)
+        self.assertEqual(ver.topic_id, topic.id)
+        self.assertEqual(ver.source.name, 'Bank Soal Internal')
+        self.assertEqual(ver.estimated_time_seconds, 75)
+
+        # Audit log & status history recorded for imported question
+        self.assertTrue(
+            QuestionStatusHistory.objects.filter(
+                version=ver,
+                to_status=QuestionVersion.WorkflowStatus.DRAFT,
+                changed_by=self.author,
+            ).exists()
+        )
+        self.assertTrue(
+            QuestionAuditLog.objects.filter(
+                question=ver.question,
+                version=ver,
+                actor=self.author,
+                action=QuestionAuditLog.Action.IMPORTED,
+            ).exists()
+        )

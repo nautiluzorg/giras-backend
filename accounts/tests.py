@@ -6,6 +6,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from config.permissions import ROLE_PARTICIPANT
+from questions.models import AssessmentCategory, EducationLevel
 
 User = get_user_model()
 
@@ -155,3 +156,51 @@ class PublicAuthLifecycleTests(TestCase):
         self.assertFalse(user.is_active)
         self.assertEqual(user.profile.full_name, '')
         self.assertNotEqual(user.email, 'siti@example.com')
+
+    def test_dynamic_profile_taxonomy_relations_default_general_and_legacy_patch(self):
+        lvl_sma = EducationLevel.objects.create(code='SMA_SMK', name='SMA / MA / SMK')
+        cat_pppk = AssessmentCategory.objects.create(code='PPPK', name='Seleksi PPPK')
+
+        # Register without target_assessment -> defaults to GENERAL, accepts dynamic taxonomy IDs
+        reg = self.client.post(
+            '/api/auth/register/',
+            data={
+                'full_name': 'Andi Wijaya',
+                'email': 'andi@example.com',
+                'password': 'StrongPassword123!',
+                'education_level_id': lvl_sma.id,
+                'target_exam_category_id': cat_pppk.id,
+                'privacy_consent': True,
+            },
+            format='json',
+        )
+        self.assertEqual(reg.status_code, 201)
+        profile_data = reg.data['user']['profile']
+        self.assertEqual(profile_data['target_assessment'], 'GENERAL')
+        self.assertEqual(profile_data['education_level'], lvl_sma.id)
+        self.assertEqual(profile_data['education_level_code'], 'SMA_SMK')
+        self.assertEqual(profile_data['target_exam_category'], cat_pppk.id)
+        self.assertEqual(profile_data['target_exam_category_code'], 'PPPK')
+
+        auth_client = APIClient()
+        auth_client.credentials(HTTP_AUTHORIZATION=f"Bearer {reg.data['access']}")
+
+        # Dynamic target_assessment code outside old hardcoded enum (e.g. 'PPPK') is accepted
+        patch_dynamic = auth_client.patch(
+            '/api/auth/me/',
+            data={'target_assessment': 'pppk'},
+            format='json',
+        )
+        self.assertEqual(patch_dynamic.status_code, 200)
+        self.assertEqual(patch_dynamic.data['profile']['target_assessment'], 'PPPK')
+        # Omitted taxonomy FKs are NOT overwritten with null
+        self.assertEqual(patch_dynamic.data['profile']['education_level'], lvl_sma.id)
+        self.assertEqual(patch_dynamic.data['profile']['target_exam_category'], cat_pppk.id)
+
+        # Invalid education_level_id returns 400
+        bad_patch = auth_client.patch(
+            '/api/auth/me/',
+            data={'education_level_id': 999999},
+            format='json',
+        )
+        self.assertEqual(bad_patch.status_code, 400)

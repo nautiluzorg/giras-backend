@@ -1,5 +1,44 @@
 from django.urls import path
 
+from .issue_views import (
+    QuestionIssueReportDetailAPIView,
+    QuestionIssueReportListCreateAPIView,
+)
+from .master_views import (
+    MasterCompetencyDetailAPIView,
+    MasterCompetencyListCreateAPIView,
+    MasterLearningIndicatorDetailAPIView,
+    MasterLearningIndicatorListCreateAPIView,
+    MasterLearningObjectiveDetailAPIView,
+    MasterLearningObjectiveListCreateAPIView,
+    MasterQuestionBankDetailAPIView,
+    MasterQuestionBankListCreateAPIView,
+    MasterQuestionSourceDetailAPIView,
+    MasterQuestionSourceListCreateAPIView,
+    MasterQuestionStimulusDetailAPIView,
+    MasterQuestionStimulusListCreateAPIView,
+    MasterSubjectDetailAPIView,
+    MasterSubjectListCreateAPIView,
+    MasterSubtopicDetailAPIView,
+    MasterSubtopicListCreateAPIView,
+    MasterTagDetailAPIView,
+    MasterTagListCreateAPIView,
+    MasterTopicDetailAPIView,
+    MasterTopicListCreateAPIView,
+)
+from .taxonomy_views import (
+    AdminEducationLevelDetailAPIView,
+    AdminEducationLevelListCreateAPIView,
+    AdminExamCategoryDetailAPIView,
+    AdminExamCategoryListCreateAPIView,
+    AdminExamPromptProfileDetailAPIView,
+    AdminExamPromptProfileListCreateAPIView,
+    AdminExamTypeDetailAPIView,
+    AdminExamTypeListCreateAPIView,
+    AdminMarketCategoryDetailAPIView,
+    AdminMarketCategoryListCreateAPIView,
+    PublicCatalogTaxonomyAPIView,
+)
 from .views import (
     AIGenerationRunCreateAPIView,
     AIGenerationRunDetailAPIView,
@@ -19,6 +58,161 @@ from .views import (
 )
 
 urlpatterns = [
+    path(
+        'catalog/taxonomy/',
+        PublicCatalogTaxonomyAPIView.as_view(),
+        name='public-catalog-taxonomy',
+    ),
+    path(
+        'catalog/admin/market-categories/',
+        AdminMarketCategoryListCreateAPIView.as_view(),
+        name='admin-market-category-list-create',
+    ),
+    path(
+        'catalog/admin/market-categories/<int:pk>/',
+        AdminMarketCategoryDetailAPIView.as_view(),
+        name='admin-market-category-detail',
+    ),
+    path(
+        'catalog/admin/education-levels/',
+        AdminEducationLevelListCreateAPIView.as_view(),
+        name='admin-education-level-list-create',
+    ),
+    path(
+        'catalog/admin/education-levels/<int:pk>/',
+        AdminEducationLevelDetailAPIView.as_view(),
+        name='admin-education-level-detail',
+    ),
+    path(
+        'catalog/admin/exam-categories/',
+        AdminExamCategoryListCreateAPIView.as_view(),
+        name='admin-exam-category-list-create',
+    ),
+    path(
+        'catalog/admin/exam-categories/<int:pk>/',
+        AdminExamCategoryDetailAPIView.as_view(),
+        name='admin-exam-category-detail',
+    ),
+    path(
+        'catalog/admin/exam-types/',
+        AdminExamTypeListCreateAPIView.as_view(),
+        name='admin-exam-type-list-create',
+    ),
+    path(
+        'catalog/admin/exam-types/<int:pk>/',
+        AdminExamTypeDetailAPIView.as_view(),
+        name='admin-exam-type-detail',
+    ),
+    path(
+        'catalog/admin/prompt-profiles/',
+        AdminExamPromptProfileListCreateAPIView.as_view(),
+        name='admin-prompt-profile-list-create',
+    ),
+    path(
+        'catalog/admin/prompt-profiles/<int:pk>/',
+        AdminExamPromptProfileDetailAPIView.as_view(),
+        name='admin-prompt-profile-detail',
+    ),
+    path(
+        'master/subjects/',
+        MasterSubjectListCreateAPIView.as_view(),
+        name='master-subject-list-create',
+    ),
+    path(
+        'master/subjects/<int:pk>/',
+        MasterSubjectDetailAPIView.as_view(),
+        name='master-subject-detail',
+    ),
+    path(
+        'master/topics/',
+        MasterTopicListCreateAPIView.as_view(),
+        name='master-topic-list-create',
+    ),
+    path(
+        'master/topics/<int:pk>/',
+        MasterTopicDetailAPIView.as_view(),
+        name='master-topic-detail',
+    ),
+    path(
+        'master/subtopics/',
+        MasterSubtopicListCreateAPIView.as_view(),
+        name='master-subtopic-list-create',
+    ),
+    path(
+        'master/subtopics/<int:pk>/',
+        MasterSubtopicDetailAPIView.as_view(),
+        name='master-subtopic-detail',
+    ),
+    path(
+        'master/competencies/',
+        MasterCompetencyListCreateAPIView.as_view(),
+        name='master-competency-list-create',
+    ),
+    path(
+        'master/competencies/<int:pk>/',
+        MasterCompetencyDetailAPIView.as_view(),
+        name='master-competency-detail',
+    ),
+    path(
+        'master/learning-objectives/',
+        MasterLearningObjectiveListCreateAPIView.as_view(),
+        name='master-learning-objective-list-create',
+    ),
+    path(
+        'master/learning-objectives/<int:pk>/',
+        MasterLearningObjectiveDetailAPIView.as_view(),
+        name='master-learning-objective-detail',
+    ),
+    path(
+        'master/learning-indicators/',
+        MasterLearningIndicatorListCreateAPIView.as_view(),
+        name='master-learning-indicator-list-create',
+    ),
+    path(
+        'master/learning-indicators/<int:pk>/',
+        MasterLearningIndicatorDetailAPIView.as_view(),
+        name='master-learning-indicator-detail',
+    ),
+    path(
+        'master/sources/',
+        MasterQuestionSourceListCreateAPIView.as_view(),
+        name='master-question-source-list-create',
+    ),
+    path(
+        'master/sources/<int:pk>/',
+        MasterQuestionSourceDetailAPIView.as_view(),
+        name='master-question-source-detail',
+    ),
+    path(
+        'master/tags/',
+        MasterTagListCreateAPIView.as_view(),
+        name='master-tag-list-create',
+    ),
+    path(
+        'master/tags/<int:pk>/',
+        MasterTagDetailAPIView.as_view(),
+        name='master-tag-detail',
+    ),
+    path(
+        'master/stimuli/',
+        MasterQuestionStimulusListCreateAPIView.as_view(),
+        name='master-stimulus-list-create',
+    ),
+    path(
+        'master/stimuli/<int:pk>/',
+        MasterQuestionStimulusDetailAPIView.as_view(),
+        name='master-stimulus-detail',
+    ),
+    path(
+        'master/question-banks/',
+        MasterQuestionBankListCreateAPIView.as_view(),
+        name='master-question-bank-list-create',
+    ),
+    path(
+        'master/question-banks/<int:pk>/',
+        MasterQuestionBankDetailAPIView.as_view(),
+        name='master-question-bank-detail',
+    ),
     path(
         'exams/<int:exam_id>/questions/',
         ExamQuestionListAPIView.as_view(),
@@ -48,6 +242,16 @@ urlpatterns = [
         'questions/media/upload/',
         QuestionMediaUploadAPIView.as_view(),
         name='question-media-upload',
+    ),
+    path(
+        'questions/issues/',
+        QuestionIssueReportListCreateAPIView.as_view(),
+        name='question-issue-report-list-create',
+    ),
+    path(
+        'questions/issues/<int:report_id>/',
+        QuestionIssueReportDetailAPIView.as_view(),
+        name='question-issue-report-detail',
     ),
     path(
         'questions/<int:question_id>/versions/',

@@ -139,6 +139,7 @@ def _parse_item_specs(item_specs):
             weight = Decimal('1')
             scoring_rule = None
             section_code = None
+            penalty_per_wrong = None
         elif isinstance(raw_spec, dict):
             qv = raw_spec.get('question_version')
             if isinstance(qv, QuestionVersion):
@@ -159,6 +160,20 @@ def _parse_item_specs(item_specs):
                 raise AssessmentPublishError(
                     f'Bobot (weight) pada item #{index} harus lebih besar dari 0.'
                 )
+            raw_penalty = raw_spec.get('penalty_per_wrong')
+            if raw_penalty is not None and raw_penalty != '':
+                try:
+                    penalty_per_wrong = Decimal(str(raw_penalty))
+                except (InvalidOperation, TypeError, ValueError) as exc:
+                    raise AssessmentPublishError(
+                        f'penalty_per_wrong pada item #{index} tidak valid.'
+                    ) from exc
+                if penalty_per_wrong < 0:
+                    raise AssessmentPublishError(
+                        f'penalty_per_wrong pada item #{index} tidak boleh negatif.'
+                    )
+            else:
+                penalty_per_wrong = None
             scoring_rule = raw_spec.get('scoring_rule')
             section_code = raw_spec.get('section_code') or None
         else:
@@ -175,6 +190,7 @@ def _parse_item_specs(item_specs):
         parsed.append({
             'version_id': version_id,
             'weight': weight,
+            'penalty_per_wrong': penalty_per_wrong,
             'scoring_rule': scoring_rule,
             'section_code': section_code,
         })
@@ -235,6 +251,21 @@ def _create_sections_for_revision(locked_revision, section_specs) -> dict[str, A
                 f'scoring_method tidak dikenal pada section {code}: {scoring_method}.'
             )
 
+        raw_section_penalty = spec.get('penalty_per_wrong', Decimal('0'))
+        if raw_section_penalty is not None and raw_section_penalty != '':
+            try:
+                section_penalty = Decimal(str(raw_section_penalty))
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise AssessmentPublishError(
+                    f'penalty_per_wrong pada section {code} tidak valid.'
+                ) from exc
+            if section_penalty < 0:
+                raise AssessmentPublishError(
+                    f'penalty_per_wrong pada section {code} tidak boleh negatif.'
+                )
+        else:
+            section_penalty = Decimal('0')
+
         section = AssessmentSectionSnapshot.objects.create(
             revision=locked_revision,
             code=code,
@@ -243,6 +274,7 @@ def _create_sections_for_revision(locked_revision, section_specs) -> dict[str, A
             duration_minutes=spec.get('duration_minutes'),
             passing_score=passing_score,
             scoring_method=scoring_method,
+            penalty_per_wrong=section_penalty,
         )
         sections_by_code[code] = section
 
@@ -316,6 +348,7 @@ def publish_assessment_revision(
                 question_version=version,
                 question_order=order,
                 weight=spec['weight'],
+                penalty_per_wrong=spec.get('penalty_per_wrong'),
                 scoring_rule=scoring_rule,
                 question_type_snapshot=version.question_type,
                 question_text_snapshot=version.question_text,
@@ -413,6 +446,7 @@ def create_draft_revision_from_blueprint(
     rng = random.Random(seed)
     used_question_ids: set[int] = set()
     stimulus_cache: dict[int, AssessmentStimulusSnapshot] = {}
+    sections_by_code: dict[str, AssessmentSectionSnapshot] = {}
     question_order = 1
 
     for rule in rules:
@@ -455,16 +489,30 @@ def create_draft_revision_from_blueprint(
         else:
             selected = latest_per_question[:rule.quantity]
 
+        rule_section = None
+        cleaned_section_code = (rule.section_code or '').strip()
+        if cleaned_section_code:
+            rule_section = sections_by_code.get(cleaned_section_code)
+            if rule_section is None:
+                rule_section = AssessmentSectionSnapshot.objects.create(
+                    revision=revision,
+                    code=cleaned_section_code,
+                    name=(rule.section_name or '').strip() or cleaned_section_code,
+                    section_order=len(sections_by_code) + 1,
+                )
+                sections_by_code[cleaned_section_code] = rule_section
+
         for version in selected:
             options = _validate_question_version_for_publish(version)
             stimulus_snapshot = _freeze_stimulus(revision, version, stimulus_cache)
             item_snapshot = AssessmentItemSnapshot.objects.create(
                 revision=revision,
+                section=rule_section,
                 stimulus=stimulus_snapshot,
                 question_version=version,
                 question_order=question_order,
                 weight=rule.weight,
-                scoring_rule=_default_scoring_rule(version, options),
+                scoring_rule=_default_scoring_rule(version, options, rule_section),
                 question_type_snapshot=version.question_type,
                 question_text_snapshot=version.question_text,
                 media_url_snapshot=version.media_url,

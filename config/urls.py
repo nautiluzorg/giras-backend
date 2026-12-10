@@ -8,6 +8,8 @@ from drf_spectacular.views import (
     SpectacularSwaggerView,
 )
 
+from accounts.views import AdminAuditLogListAPIView
+
 from .auth_views import (
     ThrottledTokenObtainPairView,
     ThrottledTokenRefreshView,
@@ -23,6 +25,7 @@ urlpatterns = [
     path('api/redoc/', SpectacularRedocView.as_view(url_name='api-schema'), name='api-redoc'),
     path('api/auth/token/', ThrottledTokenObtainPairView.as_view(), name='token-obtain-pair'),
     path('api/auth/token/refresh/', ThrottledTokenRefreshView.as_view(), name='token-refresh'),
+    path('api/admin/audit-logs/', AdminAuditLogListAPIView.as_view(), name='admin-audit-log-list'),
     path('api/auth/', include('accounts.urls')),
     path('api/billing/', include('billing.urls')),
     path('api/exams/', include('exams.urls')),

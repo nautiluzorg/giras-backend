@@ -14,9 +14,15 @@ from config.permissions import ROLE_ADMIN, ROLE_REVIEWER, user_has_any_role
 
 from .models import (
     AssessmentCategory,
+    EducationLevel,
     Question,
+    QuestionAuditLog,
+    QuestionSource,
+    QuestionStatusHistory,
     QuestionVersion,
     QuestionVersionOption,
+    Subject,
+    Topic,
 )
 
 TEMPLATE_HEADERS = [
@@ -38,6 +44,12 @@ TEMPLATE_HEADERS = [
     'expected_answer_text',
     'numerical_tolerance',
     'explanation',
+    'question_code',
+    'education_level_code',
+    'subject_code',
+    'topic_code',
+    'source_name',
+    'estimated_time_seconds',
 ]
 
 TEMPLATE_SAMPLE_ROWS = [
@@ -60,6 +72,12 @@ TEMPLATE_SAMPLE_ROWS = [
         '',
         '',
         'Kitab Sutasoma dikarang oleh Mpu Tantular pada masa Kerajaan Majapahit.',
+        '',
+        'UMUM',
+        '',
+        '',
+        'Tim Konten Internal GIRAS',
+        '60',
     ],
     [
         'Seorang warga datang menjelang loket tutup dengan berkas kurang lengkap. Sikap Anda...',
@@ -80,6 +98,12 @@ TEMPLATE_SAMPLE_ROWS = [
         '',
         '',
         'Pelayanan publik prima (TKP poin 5) mengutamakan empati dan solusi konkret.',
+        '',
+        'UMUM',
+        '',
+        '',
+        'Tim Konten Internal GIRAS',
+        '60',
     ],
     [
         'Jika $2x + 6 = 18$, berapakah nilai $x$?',
@@ -100,6 +124,12 @@ TEMPLATE_SAMPLE_ROWS = [
         '6',
         '0.01',
         '$2x = 12 \\Rightarrow x = 6$.',
+        '',
+        'SMA_SMK',
+        '',
+        '',
+        'Tim Konten Internal GIRAS',
+        '90',
     ],
 ]
 
@@ -210,6 +240,20 @@ def bulk_import_questions(
     categories_by_code = {
         cat.code.upper(): cat for cat in AssessmentCategory.objects.filter(is_active=True)
     }
+    levels_by_code = {
+        lvl.code.upper(): lvl for lvl in EducationLevel.objects.filter(is_active=True)
+    }
+    subjects_by_code = {
+        subj.code.upper(): subj for subj in Subject.objects.filter(is_active=True)
+    }
+    topics_by_subject_and_code: dict[tuple[int, str], Topic] = {}
+    topics_by_code: dict[str, Topic] = {}
+    for top in Topic.objects.filter(is_active=True):
+        topics_by_subject_and_code[(top.subject_id, top.code.upper())] = top
+        topics_by_code.setdefault(top.code.upper(), top)
+
+    existing_question_codes = set(Question.objects.values_list('code', flat=True))
+    seen_import_codes: set[str] = set()
 
     target_status = (
         QuestionVersion.WorkflowStatus.PUBLISHED
@@ -235,13 +279,48 @@ def bulk_import_questions(
             difficulty = (row.get('difficulty') or Question.Difficulty.MEDIUM).upper()
             if difficulty not in VALID_DIFFICULTIES:
                 raise ValueError(
-                    f'difficulty "{difficulty}" tidak dikenal. Pilihan: EASY, MEDIUM, HARD.'
+                    f'difficulty "{difficulty}" tidak dikenal. Pilihan: {", ".join(sorted(VALID_DIFFICULTIES))}.'
                 )
 
             category = None
             category_code = row.get('category_code', '').upper()
             if category_code:
                 category = categories_by_code.get(category_code)
+
+            education_level = None
+            level_code = row.get('education_level_code', '').upper()
+            if level_code:
+                education_level = levels_by_code.get(level_code)
+
+            subject = None
+            subject_code = row.get('subject_code', '').upper()
+            if subject_code:
+                subject = subjects_by_code.get(subject_code)
+
+            topic = None
+            topic_code = row.get('topic_code', '').upper()
+            if topic_code:
+                if subject is not None:
+                    topic = topics_by_subject_and_code.get((subject.id, topic_code))
+                if topic is None:
+                    topic = topics_by_code.get(topic_code)
+
+            question_code = row.get('question_code', '').strip().upper()
+            if question_code:
+                if question_code in existing_question_codes or question_code in seen_import_codes:
+                    raise ValueError(f'question_code "{question_code}" sudah digunakan atau duplikat.')
+                seen_import_codes.add(question_code)
+
+            source_name = row.get('source_name', '').strip()
+
+            estimated_time_raw = row.get('estimated_time_seconds', '').strip()
+            estimated_time_seconds = None
+            if estimated_time_raw:
+                if not estimated_time_raw.isdigit() or int(estimated_time_raw) < 1:
+                    raise ValueError(
+                        f'estimated_time_seconds tidak valid: "{estimated_time_raw}".'
+                    )
+                estimated_time_seconds = int(estimated_time_raw)
 
             explanation = row.get('explanation', '')
             expected_answer_text = row.get('expected_answer_text', '')
@@ -291,10 +370,16 @@ def bulk_import_questions(
 
             valid_payloads.append({
                 'row': row_num,
+                'question_code': question_code,
                 'question_text': question_text,
                 'question_type': qtype,
                 'difficulty': difficulty,
                 'category': category,
+                'education_level': education_level,
+                'subject': subject,
+                'topic': topic,
+                'source_name': source_name,
+                'estimated_time_seconds': estimated_time_seconds,
                 'explanation': explanation,
                 'expected_answer_text': expected_answer_text,
                 'numerical_tolerance': numerical_tolerance,
@@ -305,16 +390,34 @@ def bulk_import_questions(
 
     created_version_ids: list[int] = []
     if not dry_run and valid_payloads:
+        upload_name = (getattr(uploaded_file, 'name', '') or 'upload')[:150]
+        source_cache: dict[str, QuestionSource] = {}
         with transaction.atomic():
             for idx, item in enumerate(valid_payloads, start=1):
+                source = None
+                if item['source_name']:
+                    cache_key = item['source_name'].casefold()
+                    if cache_key not in source_cache:
+                        source_cache[cache_key], _ = QuestionSource.objects.get_or_create(
+                            source_type=QuestionSource.SourceType.IMPORT,
+                            name=item['source_name'][:200],
+                        )
+                    source = source_cache[cache_key]
+
                 question = Question.objects.create(
                     exam=None,
+                    code=item['question_code'],
                     question_text=item['question_text'],
                     order=idx,
                     question_type=item['question_type'],
                     difficulty=item['difficulty'],
+                    estimated_time_seconds=item['estimated_time_seconds'],
                     explanation=item['explanation'],
                     category=item['category'],
+                    education_level=item['education_level'],
+                    subject=item['subject'],
+                    topic=item['topic'],
+                    source=source,
                     author=user,
                 )
                 version = QuestionVersion.objects.create(
@@ -327,7 +430,12 @@ def bulk_import_questions(
                     numerical_tolerance=item['numerical_tolerance'],
                     question_type=item['question_type'],
                     difficulty=item['difficulty'],
+                    estimated_time_seconds=item['estimated_time_seconds'],
                     category=item['category'],
+                    education_level=item['education_level'],
+                    subject=item['subject'],
+                    topic=item['topic'],
+                    source=source,
                     author=user,
                 )
                 if item['options']:
@@ -341,6 +449,20 @@ def bulk_import_questions(
                         )
                         for opt_order, opt in enumerate(item['options'], start=1)
                     ])
+                QuestionStatusHistory.objects.create(
+                    version=version,
+                    from_status='',
+                    to_status=target_status,
+                    changed_by=user,
+                    comment=f'Bulk imported from {upload_name} (row {item["row"]}).',
+                )
+                QuestionAuditLog.objects.create(
+                    question=question,
+                    version=version,
+                    actor=user,
+                    action=QuestionAuditLog.Action.IMPORTED,
+                    details=f'Bulk imported from {upload_name} (row {item["row"]}) as {target_status}.',
+                )
                 created_version_ids.append(version.id)
 
     return {

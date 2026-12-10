@@ -8,7 +8,7 @@ from config.permissions import (
     assign_role,
     ensure_default_roles,
 )
-from exams.models import Exam
+from exams.models import AssessmentStatus, Exam
 
 from .models import Order, Voucher
 
@@ -110,3 +110,81 @@ class AdminBillingOpsAndAnalyticsTests(APITestCase):
         self.assertEqual(analytics.data['users']['top_provinces'][0]['province'], 'DI Yogyakarta')
         self.assertEqual(analytics.data['revenue']['free_activations_count'], 1)
         self.assertGreaterEqual(analytics.data['assessments']['active_exams_count'], 1)
+
+    def test_package_assessment_status_disclaimer_and_legacy_payload_compatibility(self):
+        # Legacy POST payload without assessment_status or disclaimer_text
+        create_res = self.admin_client.post(
+            '/api/billing/admin/packages/',
+            data={
+                'code': 'PKG-TOEFL-PREP',
+                'slug': 'paket-toefl-preparation-2026',
+                'title': 'Paket TOEFL Preparation & Prediksi',
+                'price_idr': 89000,
+                'duration_days': 90,
+                'exam_ids': [self.exam.id],
+            },
+            format='json',
+        )
+        self.assertEqual(create_res.status_code, 201)
+        pkg_id = create_res.data['id']
+        self.assertEqual(
+            create_res.data['assessment_status'],
+            AssessmentStatus.PREPARATION_SIMULATION,
+        )
+        self.assertEqual(create_res.data['assessment_status_label'], 'Simulasi Persiapan')
+        self.assertIn('bukan sertifikasi resmi', create_res.data['effective_disclaimer'].lower())
+        self.assertEqual(
+            create_res.data['exams'][0]['assessment_status'],
+            AssessmentStatus.PREPARATION_SIMULATION,
+        )
+
+        # Admin updates assessment_status & custom disclaimer_text
+        custom_disclaimer = 'Asesmen buatan organisasi untuk seleksi internal kandidat.'
+        patch_res = self.admin_client.patch(
+            f'/api/billing/admin/packages/{pkg_id}/',
+            data={
+                'assessment_status': AssessmentStatus.ORGANIZATION_CUSTOM,
+                'disclaimer_text': custom_disclaimer,
+            },
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertEqual(
+            patch_res.data['assessment_status'],
+            AssessmentStatus.ORGANIZATION_CUSTOM,
+        )
+        self.assertEqual(patch_res.data['assessment_status_label'], 'Asesmen Buatan Organisasi')
+        self.assertEqual(patch_res.data['effective_disclaimer'], custom_disclaimer)
+
+        # Invalid assessment_status rejected with 400
+        bad_res = self.admin_client.patch(
+            f'/api/billing/admin/packages/{pkg_id}/',
+            data={'assessment_status': 'OFFICIAL_GUARANTEE'},
+            format='json',
+        )
+        self.assertEqual(bad_res.status_code, 400)
+
+        # Legacy PATCH (only price_idr) must NOT overwrite assessment_status or disclaimer_text
+        legacy_patch = self.admin_client.patch(
+            f'/api/billing/admin/packages/{pkg_id}/',
+            data={'price_idr': 79000},
+            format='json',
+        )
+        self.assertEqual(legacy_patch.status_code, 200)
+        self.assertEqual(legacy_patch.data['price_idr'], 79000)
+        self.assertEqual(
+            legacy_patch.data['assessment_status'],
+            AssessmentStatus.ORGANIZATION_CUSTOM,
+        )
+        self.assertEqual(legacy_patch.data['disclaimer_text'], custom_disclaimer)
+
+        # Public catalog endpoint exposes compliance attributes
+        public_detail = self.participant_client.get(
+            '/api/billing/packages/paket-toefl-preparation-2026/'
+        )
+        self.assertEqual(public_detail.status_code, 200)
+        self.assertEqual(
+            public_detail.data['assessment_status'],
+            AssessmentStatus.ORGANIZATION_CUSTOM,
+        )
+        self.assertEqual(public_detail.data['effective_disclaimer'], custom_disclaimer)

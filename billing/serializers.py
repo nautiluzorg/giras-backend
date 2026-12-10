@@ -1,3 +1,5 @@
+from django.db.models import Q
+from django.utils import timezone
 from rest_framework import serializers
 
 from exams.models import Exam, ExamEnrollment
@@ -7,15 +9,65 @@ from .models import Order, TryoutPackage, Voucher
 
 class PackageExamSummarySerializer(serializers.ModelSerializer):
     category_name = serializers.CharField(source='category.name', read_only=True, default='')
+    assessment_status_label = serializers.CharField(
+        source='get_assessment_status_display',
+        read_only=True,
+    )
 
     class Meta:
         model = Exam
-        fields = ['id', 'title', 'duration', 'category_name', 'is_free']
+        fields = [
+            'id',
+            'title',
+            'duration',
+            'category_name',
+            'is_free',
+            'assessment_status',
+            'assessment_status_label',
+        ]
 
 
 class TryoutPackageSerializer(serializers.ModelSerializer):
     category_code = serializers.CharField(source='category.code', read_only=True, default='')
     category_name = serializers.CharField(source='category.name', read_only=True, default='')
+    market_category_code = serializers.CharField(
+        source='market_category.code',
+        read_only=True,
+        default='',
+    )
+    market_category_name = serializers.CharField(
+        source='market_category.name',
+        read_only=True,
+        default='',
+    )
+    education_level_code = serializers.CharField(
+        source='education_level.code',
+        read_only=True,
+        default='',
+    )
+    education_level_name = serializers.CharField(
+        source='education_level.name',
+        read_only=True,
+        default='',
+    )
+    exam_type_code = serializers.CharField(
+        source='exam_type.code',
+        read_only=True,
+        default='',
+    )
+    exam_type_name = serializers.CharField(
+        source='exam_type.name',
+        read_only=True,
+        default='',
+    )
+    assessment_status_label = serializers.CharField(
+        source='get_assessment_status_display',
+        read_only=True,
+    )
+    effective_disclaimer = serializers.CharField(
+        source='get_effective_disclaimer',
+        read_only=True,
+    )
     is_free = serializers.BooleanField(read_only=True)
     exams = PackageExamSummarySerializer(many=True, read_only=True)
     exam_count = serializers.SerializerMethodField()
@@ -32,6 +84,12 @@ class TryoutPackageSerializer(serializers.ModelSerializer):
             'description',
             'category_code',
             'category_name',
+            'market_category_code',
+            'market_category_name',
+            'education_level_code',
+            'education_level_name',
+            'exam_type_code',
+            'exam_type_name',
             'badge',
             'highlights',
             'price_idr',
@@ -40,13 +98,43 @@ class TryoutPackageSerializer(serializers.ModelSerializer):
             'is_active',
             'is_free',
             'is_featured',
+            'assessment_status',
+            'assessment_status_label',
+            'disclaimer_text',
+            'effective_disclaimer',
             'exam_count',
             'is_owned',
             'exams',
         ]
 
     def get_exam_count(self, obj) -> int:
-        return obj.exams.filter(is_active=True).count()
+        # Use prefetched exams when available to avoid N+1 COUNT queries
+        return sum(1 for exam in obj.exams.all() if exam.is_active)
+
+    def _get_user_ownership_sets(self, user) -> tuple[set[int], set[int]]:
+        cache_key = f'_giras_pkg_ownership_{user.pk}'
+        cached = self.context.get(cache_key)
+        if cached is not None:
+            return cached
+
+        now = timezone.now()
+        active_enrolled_exam_ids = set(
+            ExamEnrollment.objects.filter(
+                user=user,
+                status=ExamEnrollment.Status.ACTIVE,
+            )
+            .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
+            .values_list('exam_id', flat=True)
+        )
+        paid_package_ids = set(
+            Order.objects.filter(
+                user=user,
+                status=Order.Status.PAID,
+            ).values_list('package_id', flat=True)
+        )
+        result = (active_enrolled_exam_ids, paid_package_ids)
+        self.context[cache_key] = result
+        return result
 
     def get_is_owned(self, obj) -> bool:
         request = self.context.get('request')
@@ -54,20 +142,12 @@ class TryoutPackageSerializer(serializers.ModelSerializer):
         if not user or not user.is_authenticated:
             return False
 
-        exam_ids = list(obj.exams.filter(is_active=True).values_list('id', flat=True))
-        if not exam_ids:
-            return Order.objects.filter(
-                user=user,
-                package=obj,
-                status=Order.Status.PAID,
-            ).exists()
+        active_enrolled_exam_ids, paid_package_ids = self._get_user_ownership_sets(user)
+        active_exam_ids = [exam.id for exam in obj.exams.all() if exam.is_active]
+        if not active_exam_ids:
+            return obj.id in paid_package_ids
 
-        enrolled_count = ExamEnrollment.objects.filter(
-            user=user,
-            exam_id__in=exam_ids,
-            status=ExamEnrollment.Status.ACTIVE,
-        ).count()
-        return enrolled_count >= len(exam_ids)
+        return all(exam_id in active_enrolled_exam_ids for exam_id in active_exam_ids)
 
 
 class VoucherValidateInputSerializer(serializers.Serializer):
@@ -174,6 +254,9 @@ class AdminTryoutPackageWriteSerializer(serializers.ModelSerializer):
             'subtitle',
             'description',
             'category',
+            'market_category',
+            'education_level',
+            'exam_type',
             'badge',
             'highlights',
             'price_idr',
@@ -182,6 +265,8 @@ class AdminTryoutPackageWriteSerializer(serializers.ModelSerializer):
             'is_active',
             'is_featured',
             'display_order',
+            'assessment_status',
+            'disclaimer_text',
             'exam_ids',
         ]
         read_only_fields = ['id']
@@ -233,3 +318,8 @@ class AdminAnalyticsResponseSerializer(serializers.Serializer):
     users = serializers.DictField()
     revenue = serializers.DictField()
     assessments = serializers.DictField()
+
+
+class AdminOrderRefundInputSerializer(serializers.Serializer):
+    admin_note = serializers.CharField(max_length=500, required=False, allow_blank=True, default='')
+    revoke_access = serializers.BooleanField(required=False, default=True)

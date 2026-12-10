@@ -1,6 +1,7 @@
 import os
 
 from django.conf import settings
+from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
@@ -30,6 +31,10 @@ from .media_service import upload_question_image_as_webp
 from .models import (
     AIGenerationRun,
     AssessmentCategory,
+    EducationLevel,
+    ExamPromptProfile,
+    ExamType,
+    MarketCategory,
     Question,
     QuestionBank,
     QuestionVersion,
@@ -196,6 +201,7 @@ class QuestionVersionListAPIView(APIView):
             OpenApiParameter(name='question_type', type=str, required=False),
             OpenApiParameter(name='difficulty', type=str, required=False),
             OpenApiParameter(name='category_id', type=int, required=False),
+            OpenApiParameter(name='education_level_id', type=int, required=False),
             OpenApiParameter(name='subject_id', type=int, required=False),
             OpenApiParameter(name='topic_id', type=int, required=False),
             OpenApiParameter(name='is_ai_generated', type=bool, required=False),
@@ -204,11 +210,20 @@ class QuestionVersionListAPIView(APIView):
         responses=PaginatedQuestionVersionListSerializer,
     )
     def get(self, request):
-        queryset = QuestionVersion.objects.prefetch_related('options').order_by('-created_at', '-id')
+        queryset = (
+            QuestionVersion.objects.select_related('question')
+            .prefetch_related('options')
+            .order_by('-created_at', '-id')
+        )
 
         workflow_status = request.query_params.get('workflow_status')
         if workflow_status:
-            queryset = queryset.filter(workflow_status=workflow_status)
+            normalized_status = workflow_status.strip().upper()
+            resolved_status = QuestionVersion.STATUS_QUERY_ALIASES.get(
+                normalized_status,
+                normalized_status,
+            )
+            queryset = queryset.filter(workflow_status=resolved_status)
 
         question_type = request.query_params.get('question_type')
         if question_type:
@@ -221,6 +236,10 @@ class QuestionVersionListAPIView(APIView):
         category_id = request.query_params.get('category_id')
         if category_id and category_id.isdigit():
             queryset = queryset.filter(category_id=int(category_id))
+
+        education_level_id = request.query_params.get('education_level_id')
+        if education_level_id and education_level_id.isdigit():
+            queryset = queryset.filter(education_level_id=int(education_level_id))
 
         subject_id = request.query_params.get('subject_id')
         if subject_id:
@@ -240,7 +259,9 @@ class QuestionVersionListAPIView(APIView):
 
         search = request.query_params.get('search', '').strip()
         if search:
-            queryset = queryset.filter(question_text__icontains=search)
+            queryset = queryset.filter(
+                Q(question_text__icontains=search) | Q(question__code__icontains=search)
+            )
 
         return paginate_response(
             request,
@@ -582,8 +603,23 @@ class QuestionMetadataItemSerializer(serializers.Serializer):
     name = serializers.CharField()
 
 
+class QuestionMetadataPromptProfileSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    code = serializers.CharField()
+    name = serializers.CharField()
+    exam_category_code = serializers.CharField(allow_null=True)
+    education_level_code = serializers.CharField(allow_null=True)
+    default_option_count = serializers.IntegerField()
+    default_weighted_scoring = serializers.BooleanField()
+    default_use_katex = serializers.BooleanField()
+
+
 class QuestionMetadataResponseSerializer(serializers.Serializer):
     categories = QuestionMetadataItemSerializer(many=True)
+    market_categories = QuestionMetadataItemSerializer(many=True)
+    education_levels = QuestionMetadataItemSerializer(many=True)
+    exam_types = QuestionMetadataItemSerializer(many=True)
+    prompt_profiles = QuestionMetadataPromptProfileSerializer(many=True)
     question_banks = QuestionMetadataItemSerializer(many=True)
     ai_configured = serializers.BooleanField()
     ai_model = serializers.CharField()
@@ -596,9 +632,45 @@ class QuestionMetadataAPIView(APIView):
     def get(self, request):
         categories = list(
             AssessmentCategory.objects.filter(is_active=True)
-            .order_by('name')
+            .order_by('display_order', 'name')
             .values('id', 'code', 'name')
         )
+        market_categories = list(
+            MarketCategory.objects.filter(is_active=True)
+            .order_by('display_order', 'name')
+            .values('id', 'code', 'name')
+        )
+        education_levels = list(
+            EducationLevel.objects.filter(is_active=True)
+            .order_by('display_order', 'name')
+            .values('id', 'code', 'name')
+        )
+        exam_types = list(
+            ExamType.objects.filter(is_active=True)
+            .order_by('display_order', 'name')
+            .values('id', 'code', 'name')
+        )
+        prompt_profiles = [
+            {
+                'id': profile.id,
+                'code': profile.code,
+                'name': profile.name,
+                'exam_category_code': (
+                    profile.exam_category.code if profile.exam_category_id else None
+                ),
+                'education_level_code': (
+                    profile.education_level.code if profile.education_level_id else None
+                ),
+                'default_option_count': profile.default_option_count,
+                'default_weighted_scoring': profile.default_weighted_scoring,
+                'default_use_katex': profile.default_use_katex,
+            }
+            for profile in (
+                ExamPromptProfile.objects.filter(is_active=True)
+                .select_related('exam_category', 'education_level')
+                .order_by('display_order', 'name')
+            )
+        ]
         question_banks = list(
             QuestionBank.objects.filter(is_active=True)
             .order_by('name')
@@ -612,6 +684,10 @@ class QuestionMetadataAPIView(APIView):
         return Response(
             QuestionMetadataResponseSerializer({
                 'categories': categories,
+                'market_categories': market_categories,
+                'education_levels': education_levels,
+                'exam_types': exam_types,
+                'prompt_profiles': prompt_profiles,
                 'question_banks': question_banks,
                 'ai_configured': bool(api_key),
                 'ai_model': ai_model,

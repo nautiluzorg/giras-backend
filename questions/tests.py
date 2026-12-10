@@ -1,3 +1,4 @@
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -23,6 +24,7 @@ from .models import (
     CognitiveLevel,
     Competency,
     KnowledgeDimension,
+    LearningIndicator,
     LearningObjective,
     Question,
     QuestionAuditLog,
@@ -31,14 +33,17 @@ from .models import (
     QuestionReview,
     QuestionSource,
     QuestionStatusHistory,
+    QuestionStimulus,
     QuestionVersion,
     QuestionVersionOption,
     Subject,
+    Tag,
     Topic,
 )
 from .services.ai_generation import (
     AIGenerationValidationError,
     import_candidate_as_draft,
+    normalize_question_payload,
     validate_generation_candidate,
 )
 from .services.providers import (
@@ -892,3 +897,488 @@ class AIGenerationProviderAndReviewWorkflowTests(TestCase):
         participant_client.force_authenticate(user=self.participant)
         forbidden = participant_client.get('/api/questions/metadata/')
         self.assertEqual(forbidden.status_code, 403)
+
+
+class QuestionAuthoringPreservationTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.author = User.objects.create_user(
+            username='author_preserve',
+            password='password123',
+        )
+        assign_role(self.author, ROLE_AUTHOR)
+        self.client.force_authenticate(user=self.author)
+
+    def _create_question_with_version(
+        self,
+        *,
+        question_text='Soal awal',
+        question_type=Question.QuestionType.SINGLE_CHOICE,
+        media_url='',
+        stimulus=None,
+        expected_answer_text='',
+        numerical_tolerance=None,
+        options=None,
+    ):
+        question = Question.objects.create(
+            exam=None,
+            question_text=question_text,
+            order=1,
+            question_type=question_type,
+            difficulty=Question.Difficulty.MEDIUM,
+            author=self.author,
+        )
+        version = QuestionVersion.objects.create(
+            question=question,
+            version_number=1,
+            workflow_status=QuestionVersion.WorkflowStatus.DRAFT,
+            question_text=question_text,
+            media_url=media_url,
+            stimulus=stimulus,
+            expected_answer_text=expected_answer_text,
+            numerical_tolerance=numerical_tolerance,
+            question_type=question_type,
+            difficulty=Question.Difficulty.MEDIUM,
+            author=self.author,
+        )
+        if options:
+            QuestionVersionOption.objects.bulk_create([
+                QuestionVersionOption(
+                    version=version,
+                    option_text=opt['option_text'],
+                    media_url=opt.get('media_url', ''),
+                    order=idx,
+                    is_correct=opt.get('is_correct', False),
+                    option_score=opt.get('option_score'),
+                )
+                for idx, opt in enumerate(options, start=1)
+            ])
+        return question, version
+
+    def test_tkp_option_scores_preserved_on_update_and_branch(self):
+        question, v1 = self._create_question_with_version(
+            question_text='Sikap pelayanan publik Anda adalah...',
+            options=[
+                {'option_text': 'Opsi 5', 'is_correct': False, 'option_score': Decimal('5.000')},
+                {'option_text': 'Opsi 4', 'is_correct': False, 'option_score': Decimal('4.000')},
+                {'option_text': 'Opsi 3', 'is_correct': False, 'option_score': Decimal('3.000')},
+                {'option_text': 'Opsi 2', 'is_correct': False, 'option_score': Decimal('2.000')},
+                {'option_text': 'Opsi 1', 'is_correct': False, 'option_score': Decimal('1.000')},
+            ],
+        )
+
+        # 1. Edit text only (without sending options) must succeed & preserve scores
+        res_text = self.client.patch(
+            f'/api/questions/versions/{v1.id}/',
+            data={'question_text': 'Sikap pelayanan publik (revisi redaksi)?'},
+            format='json',
+        )
+        self.assertEqual(res_text.status_code, 200)
+        self.assertEqual(
+            list(v1.options.order_by('order').values_list('option_score', flat=True)),
+            [
+                Decimal('5.000'),
+                Decimal('4.000'),
+                Decimal('3.000'),
+                Decimal('2.000'),
+                Decimal('1.000'),
+            ],
+        )
+
+        # 2. Edit options with updated weighted scores must persist option_score
+        res_opts = self.client.patch(
+            f'/api/questions/versions/{v1.id}/',
+            data={
+                'options': [
+                    {'option_text': 'Opsi 5 baru', 'is_correct': True, 'option_score': '5.000'},
+                    {'option_text': 'Opsi 4 baru', 'is_correct': False, 'option_score': '4.500'},
+                    {'option_text': 'Opsi 3 baru', 'is_correct': False, 'option_score': '3.000'},
+                    {'option_text': 'Opsi 2 baru', 'is_correct': False, 'option_score': '2.000'},
+                    {'option_text': 'Opsi 1 baru', 'is_correct': False, 'option_score': '1.000'},
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(res_opts.status_code, 200)
+        self.assertEqual(
+            list(v1.options.order_by('order').values_list('option_score', flat=True)),
+            [
+                Decimal('5.000'),
+                Decimal('4.500'),
+                Decimal('3.000'),
+                Decimal('2.000'),
+                Decimal('1.000'),
+            ],
+        )
+
+        # 3. Branching to v2 must preserve all option_score values
+        branch_res = self.client.post(
+            f'/api/questions/{question.id}/versions/',
+            data={'revision_reason': 'Buat versi 2 soal TKP'},
+            format='json',
+        )
+        self.assertEqual(branch_res.status_code, 201)
+        v2 = QuestionVersion.objects.get(pk=branch_res.data['id'])
+        self.assertEqual(
+            list(v2.options.order_by('order').values_list('option_score', flat=True)),
+            [
+                Decimal('5.000'),
+                Decimal('4.500'),
+                Decimal('3.000'),
+                Decimal('2.000'),
+                Decimal('1.000'),
+            ],
+        )
+
+    def test_question_and_option_media_url_preserved_on_update_and_branch(self):
+        question, v1 = self._create_question_with_version(
+            question_text='Perhatikan grafik berikut.',
+            media_url='https://cdn.giras.id/media/grafik-1.webp',
+            options=[
+                {
+                    'option_text': 'Grafik A',
+                    'media_url': 'https://cdn.giras.id/media/opt-a.webp',
+                    'is_correct': True,
+                },
+                {
+                    'option_text': 'Grafik B',
+                    'media_url': 'https://cdn.giras.id/media/opt-b.webp',
+                    'is_correct': False,
+                },
+            ],
+        )
+
+        # 1. Update media_url on question and options
+        res_patch = self.client.patch(
+            f'/api/questions/versions/{v1.id}/',
+            data={
+                'media_url': 'https://cdn.giras.id/media/grafik-2.webp',
+                'options': [
+                    {
+                        'option_text': 'Grafik A revisi',
+                        'media_url': 'https://cdn.giras.id/media/opt-a2.webp',
+                        'is_correct': True,
+                    },
+                    {
+                        'option_text': 'Grafik B revisi',
+                        'media_url': 'https://cdn.giras.id/media/opt-b2.webp',
+                        'is_correct': False,
+                    },
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(res_patch.status_code, 200)
+        v1.refresh_from_db()
+        self.assertEqual(v1.media_url, 'https://cdn.giras.id/media/grafik-2.webp')
+        self.assertEqual(res_patch.data['media_url'], 'https://cdn.giras.id/media/grafik-2.webp')
+        self.assertEqual(
+            list(v1.options.order_by('order').values_list('media_url', flat=True)),
+            [
+                'https://cdn.giras.id/media/opt-a2.webp',
+                'https://cdn.giras.id/media/opt-b2.webp',
+            ],
+        )
+
+        # 2. Branch to v2 must preserve media_url on question and every option
+        branch_res = self.client.post(
+            f'/api/questions/{question.id}/versions/',
+            data={'revision_reason': 'Cabang soal bergambar'},
+            format='json',
+        )
+        self.assertEqual(branch_res.status_code, 201)
+        v2 = QuestionVersion.objects.get(pk=branch_res.data['id'])
+        self.assertEqual(v2.media_url, 'https://cdn.giras.id/media/grafik-2.webp')
+        self.assertEqual(branch_res.data['media_url'], 'https://cdn.giras.id/media/grafik-2.webp')
+        self.assertEqual(
+            list(v2.options.order_by('order').values_list('media_url', flat=True)),
+            [
+                'https://cdn.giras.id/media/opt-a2.webp',
+                'https://cdn.giras.id/media/opt-b2.webp',
+            ],
+        )
+
+    def test_stimulus_preserved_and_updatable_on_update_and_branch(self):
+        stimulus_1 = QuestionStimulus.objects.create(
+            title='Wacana Energi 1',
+            content='Teks wacana pertama.',
+            created_by=self.author,
+        )
+        stimulus_2 = QuestionStimulus.objects.create(
+            title='Wacana Energi 2',
+            content='Teks wacana kedua.',
+            created_by=self.author,
+        )
+        question, v1 = self._create_question_with_version(
+            question_text='Berdasarkan wacana di atas, kesimpulannya adalah...',
+            stimulus=stimulus_1,
+            options=[
+                {'option_text': 'Kesimpulan A', 'is_correct': True},
+                {'option_text': 'Kesimpulan B', 'is_correct': False},
+            ],
+        )
+
+        # 1. Update stimulus_id to stimulus_2
+        res_patch = self.client.patch(
+            f'/api/questions/versions/{v1.id}/',
+            data={'stimulus_id': stimulus_2.id},
+            format='json',
+        )
+        self.assertEqual(res_patch.status_code, 200)
+        v1.refresh_from_db()
+        self.assertEqual(v1.stimulus_id, stimulus_2.id)
+        self.assertEqual(res_patch.data['stimulus'], stimulus_2.id)
+
+        # 2. Invalid stimulus_id returns 400
+        res_bad = self.client.patch(
+            f'/api/questions/versions/{v1.id}/',
+            data={'stimulus_id': 999999},
+            format='json',
+        )
+        self.assertEqual(res_bad.status_code, 400)
+
+        # 3. Branch to v2 preserves stimulus
+        branch_res = self.client.post(
+            f'/api/questions/{question.id}/versions/',
+            data={'revision_reason': 'Cabang soal wacana'},
+            format='json',
+        )
+        self.assertEqual(branch_res.status_code, 201)
+        v2 = QuestionVersion.objects.get(pk=branch_res.data['id'])
+        self.assertEqual(v2.stimulus_id, stimulus_2.id)
+        self.assertEqual(branch_res.data['stimulus'], stimulus_2.id)
+
+    def test_numerical_expected_answer_and_tolerance_preserved_on_update_and_branch(self):
+        question, v1 = self._create_question_with_version(
+            question_text='Berapakah kapasitas PLTS tahun 2027?',
+            question_type=Question.QuestionType.NUMERICAL,
+            expected_answer_text='210',
+            numerical_tolerance=Decimal('0.01000'),
+        )
+
+        # 1. Update expected_answer_text and numerical_tolerance
+        res_patch = self.client.patch(
+            f'/api/questions/versions/{v1.id}/',
+            data={
+                'expected_answer_text': '240',
+                'numerical_tolerance': '0.05000',
+            },
+            format='json',
+        )
+        self.assertEqual(res_patch.status_code, 200)
+        v1.refresh_from_db()
+        self.assertEqual(v1.expected_answer_text, '240')
+        self.assertEqual(v1.numerical_tolerance, Decimal('0.05000'))
+        self.assertEqual(res_patch.data['expected_answer_text'], '240')
+        self.assertEqual(res_patch.data['numerical_tolerance'], '0.05000')
+
+        # 2. Branch to v2 preserves numerical fields
+        branch_res = self.client.post(
+            f'/api/questions/{question.id}/versions/',
+            data={'revision_reason': 'Cabang soal numerik'},
+            format='json',
+        )
+        self.assertEqual(branch_res.status_code, 201)
+        v2 = QuestionVersion.objects.get(pk=branch_res.data['id'])
+        self.assertEqual(v2.expected_answer_text, '240')
+        self.assertEqual(v2.numerical_tolerance, Decimal('0.05000'))
+        self.assertEqual(branch_res.data['expected_answer_text'], '240')
+        self.assertEqual(branch_res.data['numerical_tolerance'], '0.05000')
+
+    def test_legacy_patch_payload_without_new_fields_does_not_overwrite_existing_data(self):
+        stimulus = QuestionStimulus.objects.create(
+            title='Wacana Tetap',
+            content='Konten wacana yang tidak boleh hilang.',
+            created_by=self.author,
+        )
+        _question, v1 = self._create_question_with_version(
+            question_text='Soal lengkap awal',
+            question_type=Question.QuestionType.NUMERICAL,
+            media_url='https://cdn.giras.id/media/tetap.webp',
+            stimulus=stimulus,
+            expected_answer_text='42',
+            numerical_tolerance=Decimal('0.02000'),
+        )
+
+        # Legacy payload: only question_text & explanation (omits all new fields)
+        res = self.client.patch(
+            f'/api/questions/versions/{v1.id}/',
+            data={
+                'question_text': 'Soal lengkap setelah edit teks saja',
+                'explanation': 'Pembahasan baru',
+            },
+            format='json',
+        )
+        self.assertEqual(res.status_code, 200)
+        v1.refresh_from_db()
+        self.assertEqual(v1.question_text, 'Soal lengkap setelah edit teks saja')
+        self.assertEqual(v1.explanation, 'Pembahasan baru')
+        # None of the omitted fields may be overwritten with null/empty
+        self.assertEqual(v1.media_url, 'https://cdn.giras.id/media/tetap.webp')
+        self.assertEqual(v1.stimulus_id, stimulus.id)
+        self.assertEqual(v1.expected_answer_text, '42')
+        self.assertEqual(v1.numerical_tolerance, Decimal('0.02000'))
+        # Existing response keys remain intact
+        for legacy_key in (
+            'id',
+            'question',
+            'version_number',
+            'workflow_status',
+            'question_text',
+            'explanation',
+            'question_type',
+            'options',
+            'reviews',
+            'status_history',
+        ):
+            self.assertIn(legacy_key, res.data)
+
+    def test_manual_tkp_create_accepts_decimal_option_score_and_rejects_non_finite(self):
+        # POST /api/questions/ passes Decimal from DRF DecimalField -> now accepted natively
+        res = self.client.post(
+            '/api/questions/',
+            data={
+                'question_text': 'Bagaimana sikap Anda menghadapi keluhan pelanggan?',
+                'question_type': 'SINGLE_CHOICE',
+                'difficulty': 'MEDIUM',
+                'options': [
+                    {'option_text': 'Mendengarkan dan memberi solusi cepat', 'is_correct': True, 'option_score': '5.000'},
+                    {'option_text': 'Mendengarkan dengan baik', 'is_correct': False, 'option_score': '4.000'},
+                    {'option_text': 'Mencatat keluhan', 'is_correct': False, 'option_score': '3.000'},
+                    {'option_text': 'Mengarahkan ke loket lain', 'is_correct': False, 'option_score': '2.000'},
+                    {'option_text': 'Mengabaikan', 'is_correct': False, 'option_score': '1.000'},
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(res.status_code, 201)
+        self.assertTrue(res.data['question_code'].startswith('Q-'))
+        ver = QuestionVersion.objects.get(pk=res.data['id'])
+        self.assertEqual(
+            list(ver.options.order_by('order').values_list('option_score', flat=True)),
+            [Decimal('5.000'), Decimal('4.000'), Decimal('3.000'), Decimal('2.000'), Decimal('1.000')],
+        )
+
+        # NaN and bool option_score still rejected cleanly
+        with self.assertRaises(AIGenerationValidationError):
+            normalize_question_payload({
+                'question_text': 'Tes NaN',
+                'question_type': 'SINGLE_CHOICE',
+                'options': [
+                    {'option_text': 'A', 'is_correct': True, 'option_score': Decimal('NaN')},
+                    {'option_text': 'B', 'is_correct': False, 'option_score': Decimal('1')},
+                ],
+            })
+        with self.assertRaises(AIGenerationValidationError):
+            normalize_question_payload({
+                'question_text': 'Tes bool',
+                'question_type': 'SINGLE_CHOICE',
+                'options': [
+                    {'option_text': 'A', 'is_correct': True, 'option_score': True},
+                    {'option_text': 'B', 'is_correct': False, 'option_score': 1},
+                ],
+            })
+
+    def test_full_section_5_1_metadata_authoring_branching_and_status_aliases(self):
+        source = QuestionSource.objects.create(
+            source_type=QuestionSource.SourceType.INTERNAL,
+            name='Tim Akademik GIRAS 2026',
+            rights_owner='PT GIRAS Edukasi',
+            license_type='ORIGINAL_INTERNAL',
+        )
+        comp = Competency.objects.create(code='COMP-51', name='Penalaran Kuantitatif')
+        obj = LearningObjective.objects.create(code='LO-51', name='Menyelesaikan persamaan linear')
+        ind = LearningIndicator.objects.create(objective=obj, code='IND-51', name='Menghitung nilai variabel')
+        tag = Tag.objects.create(name='Kisi-kisi 2026', slug='kisi-kisi-2026')
+
+        create_res = self.client.post(
+            '/api/questions/',
+            data={
+                'code': 'MAT-2026-001',
+                'question_text': 'Tentukan nilai x jika 4x = 20.',
+                'question_type': 'SINGLE_CHOICE',
+                'difficulty': 'EASY',
+                'estimated_time_seconds': 90,
+                'valid_until': '2027-12-31',
+                'source_id': source.id,
+                'competency_ids': [comp.id],
+                'learning_objective_ids': [obj.id],
+                'learning_indicator_ids': [ind.id],
+                'tag_ids': [tag.id],
+                'options': [
+                    {'option_text': '4', 'is_correct': False},
+                    {'option_text': '5', 'is_correct': True},
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(create_res.status_code, 201)
+        self.assertEqual(create_res.data['question_code'], 'MAT-2026-001')
+        self.assertEqual(create_res.data['canonical_status'], 'draft')
+        self.assertEqual(create_res.data['estimated_time_seconds'], 90)
+        self.assertEqual(create_res.data['valid_until'], '2027-12-31')
+        self.assertEqual(create_res.data['source'], source.id)
+        self.assertEqual(create_res.data['competencies'], [comp.id])
+        self.assertEqual(create_res.data['learning_objectives'], [obj.id])
+        self.assertEqual(create_res.data['learning_indicators'], [ind.id])
+        self.assertEqual(create_res.data['tags'], [tag.id])
+
+        # Duplicate question code must be rejected with 400
+        dup_res = self.client.post(
+            '/api/questions/',
+            data={
+                'code': 'mat-2026-001',
+                'question_text': 'Soal duplikat kode',
+                'question_type': 'SINGLE_CHOICE',
+                'options': [
+                    {'option_text': 'A', 'is_correct': True},
+                    {'option_text': 'B', 'is_correct': False},
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(dup_res.status_code, 400)
+
+        # Legacy PATCH omitting metadata preserves estimated_time_seconds, valid_until & M2M
+        v1_id = create_res.data['id']
+        patch_res = self.client.patch(
+            f'/api/questions/versions/{v1_id}/',
+            data={'explanation': '20 dibagi 4 = 5.'},
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertEqual(patch_res.data['estimated_time_seconds'], 90)
+        self.assertEqual(patch_res.data['valid_until'], '2027-12-31')
+        self.assertEqual(patch_res.data['competencies'], [comp.id])
+
+        # Branch v2 preserves estimated_time_seconds, valid_until, source & M2M
+        v2_res = self.client.post(
+            f"/api/questions/{create_res.data['question']}/versions/",
+            data={'revision_reason': 'Cabang metadata lengkap'},
+            format='json',
+        )
+        self.assertEqual(v2_res.status_code, 201)
+        self.assertEqual(v2_res.data['estimated_time_seconds'], 90)
+        self.assertEqual(v2_res.data['valid_until'], '2027-12-31')
+        self.assertEqual(v2_res.data['source'], source.id)
+        self.assertEqual(v2_res.data['competencies'], [comp.id])
+
+        # Submit v1 for review -> canonical_status == 'review' and alias filter works
+        self.client.post(f'/api/questions/versions/{v1_id}/submit-review/', format='json')
+        review_list = self.client.get('/api/questions/versions/?workflow_status=review&search=MAT-2026-001')
+        self.assertEqual(review_list.status_code, 200)
+        self.assertEqual(review_list.data['count'], 1)
+        self.assertEqual(review_list.data['results'][0]['canonical_status'], 'review')
+        self.assertEqual(review_list.data['results'][0]['workflow_status'], QuestionVersion.WorkflowStatus.PENDING_REVIEW)
+
+        # Retire v1 -> canonical_status == 'archived' and alias filter works
+        reviewer = User.objects.create_user(username='rev_alias', password='password123')
+        assign_role(reviewer, ROLE_REVIEWER)
+        rev_client = APIClient()
+        rev_client.force_authenticate(user=reviewer)
+        rev_client.post(f'/api/questions/versions/{v1_id}/retire/', format='json')
+        archived_list = rev_client.get('/api/questions/versions/?workflow_status=archived')
+        self.assertEqual(archived_list.status_code, 200)
+        self.assertTrue(
+            any(row['id'] == v1_id and row['canonical_status'] == 'archived' for row in archived_list.data['results'])
+        )

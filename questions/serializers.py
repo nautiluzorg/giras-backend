@@ -1,7 +1,9 @@
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from exams.models import AssessmentItemSnapshot, AssessmentOptionSnapshot
 
+from .issue_serializers import ActiveRevisionUsageSerializer
 from .models import (
     AIGenerationCandidate,
     AIGenerationRun,
@@ -11,11 +13,12 @@ from .models import (
     QuestionVersion,
     QuestionVersionOption,
 )
+from .services.issues import OPEN_ISSUE_STATUSES, get_active_revision_usage
 from .services.providers.prompts import (
     DEFAULT_PROMPT_TEMPLATE_VERSION,
-    EXAM_PROFILE_GUIDELINES,
     MAX_ADDITIONAL_INSTRUCTION_LENGTH,
     SYSTEM_PROMPTS,
+    resolve_exam_profile_guideline,
 )
 
 
@@ -66,8 +69,8 @@ class AIGenerationRequestSerializer(serializers.Serializer):
     option_count = serializers.IntegerField(min_value=2, max_value=6, required=False, default=4)
     weighted_scoring = serializers.BooleanField(required=False, default=False)
     use_katex = serializers.BooleanField(required=False, default=False)
-    exam_profile = serializers.ChoiceField(
-        choices=[('', 'Umum')] + [(key, key) for key in EXAM_PROFILE_GUIDELINES.keys()],
+    exam_profile = serializers.CharField(
+        max_length=50,
         required=False,
         allow_blank=True,
         default='',
@@ -99,6 +102,16 @@ class AIGenerationRequestSerializer(serializers.Serializer):
     cognitive_level_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     knowledge_dimension_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     question_bank_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+
+    def validate_exam_profile(self, value: str) -> str:
+        normalized = (value or '').strip().upper()
+        if not normalized:
+            return ''
+        if resolve_exam_profile_guideline(normalized) is None:
+            raise serializers.ValidationError(
+                f'exam_profile "{normalized}" tidak ditemukan pada konfigurasi profil ujian aktif.'
+            )
+        return normalized
 
     def validate(self, attrs):
         if attrs.get('weighted_scoring'):
@@ -197,6 +210,8 @@ class QuestionStatusHistorySerializer(serializers.ModelSerializer):
 
 
 class QuestionVersionListSerializer(serializers.ModelSerializer):
+    question_code = serializers.CharField(source='question.code', read_only=True)
+    canonical_status = serializers.CharField(read_only=True)
     option_count = serializers.SerializerMethodField()
 
     class Meta:
@@ -204,8 +219,10 @@ class QuestionVersionListSerializer(serializers.ModelSerializer):
         fields = [
             'id',
             'question',
+            'question_code',
             'version_number',
             'workflow_status',
+            'canonical_status',
             'question_text',
             'question_type',
             'difficulty',
@@ -225,25 +242,39 @@ class QuestionVersionListSerializer(serializers.ModelSerializer):
 
 
 class QuestionVersionDetailSerializer(serializers.ModelSerializer):
+    question_code = serializers.CharField(source='question.code', read_only=True)
+    canonical_status = serializers.CharField(read_only=True)
     options = QuestionVersionOptionSerializer(many=True, read_only=True)
     reviews = QuestionReviewSerializer(many=True, read_only=True)
     status_history = QuestionStatusHistorySerializer(many=True, read_only=True)
+    open_issue_count = serializers.SerializerMethodField()
+    is_used_in_active_revision = serializers.SerializerMethodField()
+    active_revision_usages = serializers.SerializerMethodField()
 
     class Meta:
         model = QuestionVersion
         fields = [
             'id',
             'question',
+            'question_code',
             'version_number',
             'workflow_status',
+            'canonical_status',
             'question_text',
+            'media_url',
+            'stimulus',
             'explanation',
+            'expected_answer_text',
+            'numerical_tolerance',
             'question_type',
             'difficulty',
             'language',
+            'estimated_time_seconds',
+            'valid_until',
             'revision_reason',
             'is_ai_generated',
             'category',
+            'education_level',
             'subject',
             'topic',
             'subtopic',
@@ -251,6 +282,10 @@ class QuestionVersionDetailSerializer(serializers.ModelSerializer):
             'knowledge_dimension',
             'source',
             'author',
+            'competencies',
+            'learning_objectives',
+            'learning_indicators',
+            'tags',
             'created_at',
             'updated_at',
             'approved_at',
@@ -258,8 +293,29 @@ class QuestionVersionDetailSerializer(serializers.ModelSerializer):
             'options',
             'reviews',
             'status_history',
+            'open_issue_count',
+            'is_used_in_active_revision',
+            'active_revision_usages',
         ]
         read_only_fields = fields
+
+    def _get_usages(self, obj) -> list[dict]:
+        cache_attr = '_cached_active_revision_usages'
+        cached = getattr(obj, cache_attr, None)
+        if cached is None:
+            cached = get_active_revision_usage(obj)
+            setattr(obj, cache_attr, cached)
+        return cached
+
+    def get_open_issue_count(self, obj) -> int:
+        return obj.issue_reports.filter(report_status__in=OPEN_ISSUE_STATUSES).count()
+
+    def get_is_used_in_active_revision(self, obj) -> bool:
+        return bool(self._get_usages(obj))
+
+    @extend_schema_field(ActiveRevisionUsageSerializer(many=True))
+    def get_active_revision_usages(self, obj) -> list[dict]:
+        return self._get_usages(obj)
 
 
 class WorkflowCommentInputSerializer(serializers.Serializer):
@@ -279,6 +335,7 @@ class QuestionOptionInputSerializer(serializers.Serializer):
 
 
 class QuestionManualCreateSerializer(serializers.Serializer):
+    code = serializers.CharField(max_length=64, required=False, allow_blank=True, default='')
     question_text = serializers.CharField()
     media_url = serializers.CharField(max_length=500, required=False, allow_blank=True, default='')
     stimulus_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
@@ -300,20 +357,49 @@ class QuestionManualCreateSerializer(serializers.Serializer):
         default='',
     )
     language = serializers.CharField(max_length=10, required=False, default='id')
+    estimated_time_seconds = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    valid_until = serializers.DateField(required=False, allow_null=True)
     explanation = serializers.CharField(required=False, allow_blank=True, default='')
     revision_reason = serializers.CharField(required=False, allow_blank=True, default='')
     options = QuestionOptionInputSerializer(many=True, required=False, default=list)
     category_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    education_level_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     subject_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     topic_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     subtopic_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     cognitive_level_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     knowledge_dimension_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    source_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    competency_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+    )
+    learning_objective_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+    )
+    learning_indicator_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+    )
+    tag_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+    )
     question_bank_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
 
 
 class QuestionVersionUpdateSerializer(serializers.Serializer):
     question_text = serializers.CharField(required=False)
+    media_url = serializers.CharField(max_length=500, required=False, allow_blank=True)
+    stimulus_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    expected_answer_text = serializers.CharField(required=False, allow_blank=True)
+    numerical_tolerance = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=5,
+        required=False,
+        allow_null=True,
+    )
     question_type = serializers.ChoiceField(
         choices=Question.QuestionType.choices,
         required=False,
@@ -324,15 +410,35 @@ class QuestionVersionUpdateSerializer(serializers.Serializer):
         allow_blank=True,
     )
     language = serializers.CharField(max_length=10, required=False)
+    estimated_time_seconds = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    valid_until = serializers.DateField(required=False, allow_null=True)
     explanation = serializers.CharField(required=False, allow_blank=True)
     revision_reason = serializers.CharField(required=False, allow_blank=True)
     options = QuestionOptionInputSerializer(many=True, required=False)
     category_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    education_level_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     subject_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     topic_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     subtopic_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     cognitive_level_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     knowledge_dimension_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    source_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    competency_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+    )
+    learning_objective_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+    )
+    learning_indicator_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+    )
+    tag_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+    )
 
 
 class CreateNewQuestionVersionInputSerializer(serializers.Serializer):

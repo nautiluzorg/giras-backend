@@ -4,7 +4,7 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from config.permissions import get_user_roles
 
-from .models import ParticipantProfile
+from .models import AuditLog, ParticipantProfile
 from .services import get_or_create_profile
 
 User = get_user_model()
@@ -23,12 +23,39 @@ class FlexibleTokenObtainPairSerializer(TokenObtainPairSerializer):
 
 
 class ParticipantProfileSerializer(serializers.ModelSerializer):
+    education_level_code = serializers.CharField(
+        source='education_level.code',
+        read_only=True,
+        default=None,
+    )
+    education_level_name = serializers.CharField(
+        source='education_level.name',
+        read_only=True,
+        default=None,
+    )
+    target_exam_category_code = serializers.CharField(
+        source='target_exam_category.code',
+        read_only=True,
+        default=None,
+    )
+    target_exam_category_name = serializers.CharField(
+        source='target_exam_category.name',
+        read_only=True,
+        default=None,
+    )
+
     class Meta:
         model = ParticipantProfile
         fields = [
             'full_name',
             'phone_number',
             'target_assessment',
+            'education_level',
+            'education_level_code',
+            'education_level_name',
+            'target_exam_category',
+            'target_exam_category_code',
+            'target_exam_category_name',
             'province',
             'city',
             'institution_name',
@@ -38,6 +65,8 @@ class ParticipantProfileSerializer(serializers.ModelSerializer):
             'privacy_policy_version',
         ]
         read_only_fields = [
+            'education_level',
+            'target_exam_category',
             'email_verified',
             'email_verified_at',
             'privacy_consent_accepted_at',
@@ -72,11 +101,14 @@ class RegisterParticipantInputSerializer(serializers.Serializer):
     username = serializers.CharField(min_length=3, max_length=150, required=False, allow_blank=True)
     password = serializers.CharField(min_length=8, write_only=True)
     phone_number = serializers.CharField(max_length=30, required=False, allow_blank=True, default='')
-    target_assessment = serializers.ChoiceField(
-        choices=ParticipantProfile.TargetAssessment.choices,
+    target_assessment = serializers.CharField(
+        max_length=50,
         required=False,
+        allow_blank=True,
         default=ParticipantProfile.TargetAssessment.GENERAL,
     )
+    education_level_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    target_exam_category_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     province = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
     city = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
     institution_name = serializers.CharField(
@@ -91,10 +123,9 @@ class RegisterParticipantInputSerializer(serializers.Serializer):
 class UpdateMyProfileInputSerializer(serializers.Serializer):
     full_name = serializers.CharField(max_length=150, required=False, allow_blank=True)
     phone_number = serializers.CharField(max_length=30, required=False, allow_blank=True)
-    target_assessment = serializers.ChoiceField(
-        choices=ParticipantProfile.TargetAssessment.choices,
-        required=False,
-    )
+    target_assessment = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    education_level_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    target_exam_category_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     province = serializers.CharField(max_length=100, required=False, allow_blank=True)
     city = serializers.CharField(max_length=100, required=False, allow_blank=True)
     institution_name = serializers.CharField(max_length=200, required=False, allow_blank=True)
@@ -126,3 +157,28 @@ class DeactivateAccountInputSerializer(serializers.Serializer):
 
 class LogoutInputSerializer(serializers.Serializer):
     refresh = serializers.CharField(write_only=True, required=False, allow_blank=True, default='')
+
+
+class AuditLogSerializer(serializers.ModelSerializer):
+    actor_id = serializers.IntegerField(read_only=True)
+    actor_username = serializers.CharField(source='actor.username', read_only=True, default=None)
+    action_label = serializers.CharField(source='get_action_display', read_only=True)
+
+    class Meta:
+        model = AuditLog
+        fields = [
+            'id',
+            'actor_id',
+            'actor_username',
+            'action',
+            'action_label',
+            'target_type',
+            'target_id',
+            'summary',
+            'before_data',
+            'after_data',
+            'ip_address',
+            'request_id',
+            'created_at',
+        ]
+        read_only_fields = fields

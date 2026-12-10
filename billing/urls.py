@@ -12,6 +12,7 @@ from .views import (
     OrderConfirmTransferAPIView,
     OrderDetailAPIView,
     OrderListCreateAPIView,
+    OrderRefundAPIView,
     PackageDetailAPIView,
     PackageListAPIView,
     VoucherRedeemAPIView,
@@ -39,6 +40,11 @@ urlpatterns = [
         'orders/<str:invoice_number>/approve/',
         OrderApproveAPIView.as_view(),
         name='billing-order-approve',
+    ),
+    path(
+        'orders/<str:invoice_number>/refund/',
+        OrderRefundAPIView.as_view(),
+        name='billing-order-refund',
     ),
     path(
         'webhooks/midtrans/',

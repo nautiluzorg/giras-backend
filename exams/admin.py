@@ -10,15 +10,34 @@ from .models import (
     BlueprintRule,
     Exam,
     ExamEnrollment,
+    ExamSession,
 )
 
 
 @admin.register(Exam)
 class ExamAdmin(admin.ModelAdmin):
-    list_display = ('title', 'category', 'duration', 'is_free', 'is_active', 'passing_score')
-    list_filter = ('is_active', 'is_free', 'category')
+    list_display = (
+        'title',
+        'category',
+        'education_level',
+        'exam_type',
+        'assessment_status',
+        'duration',
+        'is_free',
+        'is_active',
+        'passing_score',
+    )
+    list_filter = (
+        'is_active',
+        'is_free',
+        'assessment_status',
+        'market_category',
+        'education_level',
+        'exam_type',
+        'category',
+    )
     search_fields = ('title', 'description')
-    autocomplete_fields = ('category',)
+    autocomplete_fields = ('category', 'market_category', 'education_level', 'exam_type')
 
 
 @admin.register(ExamEnrollment)
@@ -29,9 +48,34 @@ class ExamEnrollmentAdmin(admin.ModelAdmin):
     autocomplete_fields = ('exam', 'user')
 
 
+@admin.register(ExamSession)
+class ExamSessionAdmin(admin.ModelAdmin):
+    list_display = (
+        'code',
+        'title',
+        'exam',
+        'session_status',
+        'starts_at',
+        'ends_at',
+        'max_participants',
+    )
+    list_filter = ('session_status', 'exam')
+    search_fields = ('code', 'title', 'exam__title')
+    autocomplete_fields = ('exam', 'created_by')
+    readonly_fields = ('created_at', 'updated_at')
+
+
 @admin.register(AssessmentSectionSnapshot)
 class AssessmentSectionSnapshotAdmin(admin.ModelAdmin):
-    list_display = ('revision', 'section_order', 'code', 'name', 'passing_score', 'scoring_method')
+    list_display = (
+        'revision',
+        'section_order',
+        'code',
+        'name',
+        'passing_score',
+        'scoring_method',
+        'penalty_per_wrong',
+    )
     list_filter = ('scoring_method', 'revision__exam')
     search_fields = ('code', 'name')
 
@@ -121,9 +165,17 @@ class AssessmentRevisionAdmin(admin.ModelAdmin):
 
 @admin.register(AssessmentBlueprint)
 class AssessmentBlueprintAdmin(admin.ModelAdmin):
-    list_display = ('code', 'name', 'category', 'created_by', 'is_active', 'created_at')
+    list_display = (
+        'code',
+        'name',
+        'version_label',
+        'category',
+        'created_by',
+        'is_active',
+        'created_at',
+    )
     list_filter = ('is_active', 'category')
-    search_fields = ('code', 'name')
+    search_fields = ('code', 'name', 'version_label', 'regulation_reference')
     autocomplete_fields = ('category', 'created_by')
 
 
@@ -131,6 +183,7 @@ class AssessmentBlueprintAdmin(admin.ModelAdmin):
 class BlueprintRuleAdmin(admin.ModelAdmin):
     list_display = (
         'blueprint',
+        'section_code',
         'subject',
         'topic',
         'cognitive_level',
@@ -138,6 +191,6 @@ class BlueprintRuleAdmin(admin.ModelAdmin):
         'quantity',
         'weight',
     )
-    list_filter = ('blueprint', 'difficulty_code', 'selection_strategy')
-    search_fields = ('blueprint__name', 'subject__name', 'topic__name')
+    list_filter = ('blueprint', 'section_code', 'difficulty_code', 'selection_strategy')
+    search_fields = ('blueprint__name', 'section_code', 'subject__name', 'topic__name')
     autocomplete_fields = ('blueprint', 'subject', 'topic', 'competency', 'cognitive_level')

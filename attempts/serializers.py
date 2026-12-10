@@ -24,6 +24,14 @@ from .models import (
 
 class StartAttemptInputSerializer(serializers.Serializer):
     participant_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    access_token = serializers.CharField(
+        max_length=64,
+        required=False,
+        allow_blank=True,
+        default='',
+    )
+    session_id = serializers.IntegerField(min_value=1, required=False, allow_null=True, default=None)
+    resume_if_active = serializers.BooleanField(required=False, default=False)
 
 
 class AttemptScoreSerializer(serializers.ModelSerializer):
@@ -71,6 +79,7 @@ class AttemptSerializer(serializers.ModelSerializer):
             'id',
             'exam',
             'assessment_revision',
+            'exam_session',
             'participant_id',
             'status',
             'started_at',
@@ -131,6 +140,8 @@ class AttemptSectionInfoSerializer(serializers.ModelSerializer):
             'section_order',
             'duration_minutes',
             'passing_score',
+            'scoring_method',
+            'penalty_per_wrong',
         ]
 
 
@@ -227,6 +238,7 @@ class AttemptQuestionSnapshotSerializer(serializers.ModelSerializer):
             'selected_option_id': response.selected_option_id,
             'selected_option_ids': [opt.id for opt in response.selected_options.all()],
             'answer_text': response.answer_text,
+            'is_marked_for_review': response.is_marked_for_review,
             'answered_at': response.answered_at,
         }
 
@@ -239,7 +251,8 @@ class SaveAttemptResponseInputSerializer(serializers.Serializer):
         required=False,
         allow_null=True,
     )
-    answer_text = serializers.CharField(required=False, allow_blank=True, default='')
+    answer_text = serializers.CharField(required=False, allow_blank=True)
+    is_marked_for_review = serializers.BooleanField(required=False)
 
 
 class AttemptResponseSavedSerializer(serializers.ModelSerializer):
@@ -254,6 +267,7 @@ class AttemptResponseSavedSerializer(serializers.ModelSerializer):
             'selected_option',
             'selected_option_ids',
             'answer_text',
+            'is_marked_for_review',
             'answered_at',
         ]
         read_only_fields = fields

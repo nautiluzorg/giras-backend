@@ -13,8 +13,10 @@ from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 
 from config.permissions import ROLE_PARTICIPANT, assign_role
+from questions.models import AssessmentCategory, EducationLevel
 
-from .models import ParticipantProfile
+from .audit import record_audit_log
+from .models import AuditLog, ParticipantProfile
 
 User = get_user_model()
 
@@ -24,10 +26,77 @@ class AccountError(ValueError):
 
 
 def get_or_create_profile(user) -> ParticipantProfile:
-    profile, _ = ParticipantProfile.objects.get_or_create(
+    profile, _ = ParticipantProfile.objects.select_related(
+        'education_level',
+        'target_exam_category',
+    ).get_or_create(
         user=user,
         defaults={'full_name': f'{user.first_name} {user.last_name}'.strip()},
     )
+    return profile
+
+
+def _resolve_profile_taxonomy(
+    *,
+    education_level_id: int | None = None,
+    target_exam_category_id: int | None = None,
+    has_education_level: bool = False,
+    has_target_exam_category: bool = False,
+) -> dict:
+    resolved = {}
+    if has_education_level:
+        if education_level_id is None:
+            resolved['education_level'] = None
+        else:
+            lvl = EducationLevel.objects.filter(pk=education_level_id, is_active=True).first()
+            if lvl is None:
+                raise AccountError(f'education_level_id ({education_level_id}) tidak ditemukan atau tidak aktif.')
+            resolved['education_level'] = lvl
+
+    if has_target_exam_category:
+        if target_exam_category_id is None:
+            resolved['target_exam_category'] = None
+        else:
+            cat = AssessmentCategory.objects.filter(pk=target_exam_category_id, is_active=True).first()
+            if cat is None:
+                raise AccountError(
+                    f'target_exam_category_id ({target_exam_category_id}) tidak ditemukan atau tidak aktif.'
+                )
+            resolved['target_exam_category'] = cat
+
+    return resolved
+
+
+@transaction.atomic
+def update_participant_profile(user, validated_data: dict) -> ParticipantProfile:
+    """Update ParticipantProfile safely, resolving optional taxonomy FKs without wiping omitted fields."""
+    profile = get_or_create_profile(user)
+    taxonomy_fields = _resolve_profile_taxonomy(
+        education_level_id=validated_data.get('education_level_id'),
+        target_exam_category_id=validated_data.get('target_exam_category_id'),
+        has_education_level='education_level_id' in validated_data,
+        has_target_exam_category='target_exam_category_id' in validated_data,
+    )
+
+    for field in ('full_name', 'phone_number', 'province', 'city', 'institution_name'):
+        if field in validated_data:
+            setattr(profile, field, validated_data[field].strip())
+
+    if 'target_assessment' in validated_data:
+        normalized_target = validated_data['target_assessment'].strip().upper()
+        profile.target_assessment = normalized_target or ParticipantProfile.TargetAssessment.GENERAL
+
+    for field, value in taxonomy_fields.items():
+        setattr(profile, field, value)
+
+    profile.save()
+
+    if 'full_name' in validated_data:
+        parts = profile.full_name.strip().split(' ', 1)
+        user.first_name = parts[0][:150] if parts and parts[0] else ''
+        user.last_name = parts[1][:150] if len(parts) > 1 else ''
+        user.save(update_fields=['first_name', 'last_name'])
+
     return profile
 
 
@@ -76,6 +145,8 @@ def register_participant(
     username: str | None = None,
     phone_number: str = '',
     target_assessment: str = ParticipantProfile.TargetAssessment.GENERAL,
+    education_level_id: int | None = None,
+    target_exam_category_id: int | None = None,
     province: str = '',
     city: str = '',
     institution_name: str = '',
@@ -85,6 +156,13 @@ def register_participant(
         raise AccountError(
             'Anda wajib menyetujui Ketentuan Penggunaan dan Kebijakan Privasi (UU PDP).'
         )
+
+    taxonomy_fields = _resolve_profile_taxonomy(
+        education_level_id=education_level_id,
+        target_exam_category_id=target_exam_category_id,
+        has_education_level=education_level_id is not None,
+        has_target_exam_category=target_exam_category_id is not None,
+    )
 
     cleaned_email = email.strip().lower()
     if User.objects.filter(email__iexact=cleaned_email).exists():
@@ -116,16 +194,18 @@ def register_participant(
     )
     assign_role(user, ROLE_PARTICIPANT)
 
+    normalized_target = (target_assessment or '').strip().upper() or ParticipantProfile.TargetAssessment.GENERAL
     profile = ParticipantProfile.objects.create(
         user=user,
         full_name=full_name.strip(),
         phone_number=phone_number.strip(),
-        target_assessment=target_assessment,
+        target_assessment=normalized_target,
         province=province.strip(),
         city=city.strip(),
         institution_name=institution_name.strip(),
         privacy_consent_accepted_at=timezone.now(),
         privacy_policy_version='1.0',
+        **taxonomy_fields,
     )
     send_verification_email(user)
     return user, profile
@@ -239,4 +319,13 @@ def deactivate_own_account(*, user, password: str):
     user.last_name = ''
     user.is_active = False
     user.save(update_fields=['email', 'first_name', 'last_name', 'is_active'])
+    record_audit_log(
+        actor=user,
+        action=AuditLog.Action.ACCOUNT_DEACTIVATED,
+        target_type='User',
+        target_id=user.pk,
+        summary=f'Akun user #{user.pk} dinonaktifkan dan dianonimkan (UU PDP)',
+        before_data={'is_active': True},
+        after_data={'is_active': False, 'anonymized': True},
+    )
     return user

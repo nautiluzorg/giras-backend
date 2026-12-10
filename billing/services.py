@@ -8,6 +8,8 @@ from django.db.models import F
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from accounts.audit import record_audit_log
+from accounts.models import AuditLog
 from config.permissions import is_admin_user
 from exams.models import ExamEnrollment
 
@@ -238,6 +240,7 @@ def approve_order_manually(*, order: Order, admin_user, admin_note: str = '') ->
             {'detail': f'Order berstatus {locked.status} tidak dapat disetujui secara manual.'}
         )
 
+    before_status = locked.status
     locked.status = Order.Status.PAID
     locked.paid_at = timezone.now()
     locked.approved_by = admin_user
@@ -245,6 +248,20 @@ def approve_order_manually(*, order: Order, admin_user, admin_note: str = '') ->
         locked.admin_note = admin_note.strip()
     locked.save(update_fields=['status', 'paid_at', 'approved_by', 'admin_note', 'updated_at'])
     grant_package_access(locked)
+    record_audit_log(
+        actor=admin_user,
+        action=AuditLog.Action.ORDER_APPROVED,
+        target_type='Order',
+        target_id=locked.invoice_number,
+        summary=f'Order {locked.invoice_number} disetujui secara manual',
+        before_data={'status': before_status},
+        after_data={
+            'status': locked.status,
+            'total_idr': locked.total_idr,
+            'package_id': locked.package_id,
+            'admin_note': locked.admin_note,
+        },
+    )
     return locked
 
 
@@ -257,6 +274,7 @@ def cancel_order(*, order: Order, actor, admin_note: str = '') -> Order:
     if locked.status != Order.Status.PENDING_PAYMENT:
         raise ValidationError({'detail': 'Hanya pesanan yang masih menunggu pembayaran yang dapat dibatalkan.'})
 
+    before_status = locked.status
     locked.status = Order.Status.CANCELLED
     if admin_note.strip() and is_admin:
         locked.admin_note = admin_note.strip()
@@ -268,6 +286,85 @@ def cancel_order(*, order: Order, actor, admin_note: str = '') -> Order:
             voucher.used_count -= 1
             voucher.save(update_fields=['used_count'])
 
+    record_audit_log(
+        actor=actor,
+        action=AuditLog.Action.ORDER_CANCELLED,
+        target_type='Order',
+        target_id=locked.invoice_number,
+        summary=f'Order {locked.invoice_number} dibatalkan',
+        before_data={'status': before_status},
+        after_data={
+            'status': locked.status,
+            'admin_note': locked.admin_note,
+            'cancelled_by_admin': is_admin,
+        },
+    )
+    return locked
+
+
+@transaction.atomic
+def refund_order(
+    *,
+    order: Order,
+    admin_user,
+    admin_note: str = '',
+    revoke_access: bool = True,
+) -> Order:
+    """Transition a PAID order to REFUNDED and safely revoke unshared exam enrollments."""
+    locked = (
+        Order.objects
+        .select_for_update()
+        .select_related('package', 'user')
+        .prefetch_related('package__exams')
+        .get(pk=order.pk)
+    )
+    if locked.status != Order.Status.PAID:
+        raise ValidationError(
+            {'detail': f'Hanya order berstatus PAID yang dapat direfund (saat ini: {locked.status}).'}
+        )
+
+    before_status = locked.status
+    locked.status = Order.Status.REFUNDED
+    if admin_note.strip():
+        locked.admin_note = admin_note.strip()
+    locked.save(update_fields=['status', 'admin_note', 'updated_at'])
+
+    revoked_exam_ids: list[int] = []
+    if revoke_access:
+        package_exam_ids = set(locked.package.exams.values_list('id', flat=True))
+        if package_exam_ids:
+            other_paid_exam_ids = set(
+                Order.objects.filter(
+                    user=locked.user,
+                    status=Order.Status.PAID,
+                )
+                .exclude(pk=locked.pk)
+                .values_list('package__exams__id', flat=True)
+            )
+            to_revoke = package_exam_ids - other_paid_exam_ids
+            if to_revoke:
+                ExamEnrollment.objects.filter(
+                    user=locked.user,
+                    exam_id__in=to_revoke,
+                    status=ExamEnrollment.Status.ACTIVE,
+                ).update(status=ExamEnrollment.Status.REVOKED)
+                revoked_exam_ids = sorted(to_revoke)
+
+    record_audit_log(
+        actor=admin_user,
+        action=AuditLog.Action.ORDER_REFUNDED,
+        target_type='Order',
+        target_id=locked.invoice_number,
+        summary=f'Order {locked.invoice_number} direfund',
+        before_data={'status': before_status},
+        after_data={
+            'status': locked.status,
+            'total_idr': locked.total_idr,
+            'admin_note': locked.admin_note,
+            'revoke_access': revoke_access,
+            'revoked_exam_ids': revoked_exam_ids,
+        },
+    )
     return locked
 
 

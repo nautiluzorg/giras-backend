@@ -9,13 +9,24 @@ class TryoutPackageAdmin(admin.ModelAdmin):
         'code',
         'title',
         'category',
+        'education_level',
+        'exam_type',
+        'assessment_status',
         'price_idr',
         'duration_days',
         'is_active',
         'is_featured',
         'display_order',
     )
-    list_filter = ('is_active', 'is_featured', 'category')
+    list_filter = (
+        'is_active',
+        'is_featured',
+        'assessment_status',
+        'market_category',
+        'education_level',
+        'exam_type',
+        'category',
+    )
     search_fields = ('code', 'slug', 'title')
     prepopulated_fields = {'slug': ('title',)}
     filter_horizontal = ('exams',)

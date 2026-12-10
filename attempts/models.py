@@ -26,10 +26,20 @@ class Attempt(models.Model):
         blank=True,
     )
 
-    participant_id = models.PositiveBigIntegerField(
+    exam_session = models.ForeignKey(
+        'exams.ExamSession',
+        on_delete=models.PROTECT,
+        related_name='attempts',
         null=True,
         blank=True,
-        db_index=True,
+    )
+
+    participant = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='attempts',
+        null=True,
+        blank=True,
     )
 
     status = models.CharField(
@@ -58,7 +68,7 @@ class Attempt(models.Model):
     class Meta:
         indexes = [
             models.Index(
-                fields=['exam', 'participant_id', 'status'],
+                fields=['exam', 'participant', 'status'],
                 name='idx_attempt_exam_part_status',
             ),
             models.Index(
@@ -66,7 +76,7 @@ class Attempt(models.Model):
                 name='idx_attempt_exam_status',
             ),
             models.Index(
-                fields=['participant_id', '-started_at'],
+                fields=['participant', '-started_at'],
                 name='idx_attempt_part_started',
             ),
         ]
@@ -107,6 +117,7 @@ class AttemptResponse(models.Model):
         related_name='multi_select_responses',
     )
     answer_text = models.TextField(blank=True)
+    is_marked_for_review = models.BooleanField(default=False)
     is_correct = models.BooleanField(null=True, blank=True)
     score = models.DecimalField(max_digits=10, decimal_places=3, default=0)
     graded_by = models.ForeignKey(
