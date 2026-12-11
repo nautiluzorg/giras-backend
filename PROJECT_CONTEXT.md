@@ -1,151 +1,148 @@
-# GIRAS Backend - Project Context
+# GIRAS Backend & Platform — Project Context (Handoff Notes)
 
-Catatan konteks terkini project agar pekerjaan, deployment, dan pengembangan lanjutan dapat langsung dilanjutkan pada sesi berikutnya.
+Catatan konteks terkini project agar pekerjaan, pengembangan lanjutan, dan deployment dapat langsung dilanjutkan pada sesi berikutnya tanpa kehilangan konteks.
 
-- **Tanggal catatan terakhir**: 2026-12-09
+- **Tanggal catatan terakhir**: 2026-12-11
 - **Branch**: `main`
-- **Root backend**: `/home/androidlinux/PROJECT GIRAS/giras-backend`
-- **Sibling frontend**: `/home/androidlinux/PROJECT GIRAS/giras-frontend`
-- **Target utama produk**: Platform tryout & asesmen digital Indonesia untuk **CPNS (SKD TWK/TIU/TKP)**, **UTBK-SNBT**, **Sekolah Kedinasan**, dan **Sekolah (SD, SMP, SMA/SMK)**.
+- **Root backend**: `/home/androidlinux/PROJECT GIRAS/giras-backend` (commit lokal terbaru sebelum catatan ini: `bd1aec1`, belum di-push)
+- **Sibling frontend**: `/home/androidlinux/PROJECT GIRAS/giras-frontend` (commit lokal terbaru: `6cbc938`, belum di-push)
+- **Dokumen Sumber Kebenaran**:
+  - `AGENTS.md` (aturan kerja, larangan hard-code, aturan Bagian 14, wajib rencana + persetujuan sebelum implementasi)
+  - `docs/REFERENSI_GIRAS.md` (v1.0 — arah produk, katalog ujian, skema data, roadmap Fase 1–4, kepatuhan klaim Bagian 14)
+  - `docs/GAP_ANALYSIS.md` (status audit & progres rinci seluruh task Fase 1 & Fase 2)
+  - `docs/SOP_INSIDEN_UJIAN.md` & `docs/DEPLOYMENT.md`
+- **Target utama produk**: Digital Assessment & CBT Platform Indonesia untuk **B2C & B2B** (satu core assessment engine reusable dengan katalog ujian modular: SD/SMP/SMA, TKA, Ujian Sekolah, UTBK-SNBT, CPNS, PPPK, Kedinasan, Sekolah, Bimbel, hingga Corporate/Training di fase lanjut).
 
 ---
 
-## Ringkasan Arsitektur (Modular Monolith Django 6.1 + DRF + MySQL 8.0)
+## Posisi Terkini & Titik Lanjut Sesi Berikutnya
 
-- **`config`**: JWT auth (fleksibel username/email), RBAC 4 role (`Participant`, `Author`, `Reviewer`, `Admin`), rate throttling, OpenAPI 3 (`drf-spectacular`), pluggable background tasks, WhiteNoise staticfiles, Redis cache opsional, structured logging, security hardening produksi, serta health & readiness probes (`/api/health/`, `/api/health/ready/`).
-- **`accounts`**: Registrasi publik peserta (`ParticipantProfile` — nama lengkap, WhatsApp, target ujian, domisili, instansi), verifikasi email, lupa/reset password, ubah password, edit profil, serta penonaktifan & anonimisasi akun sesuai **UU No. 27 Tahun 2022 (UU PDP)**.
-- **`billing`**: Katalog paket tryout dinamis (`TryoutPackage`), sistem `Voucher` (`PERCENT`, `FIXED_IDR`, `FREE_ACCESS` B2B sekolah/bimbel), `Order` + `PaymentWebhookEvent`, **Pluggable Payment Provider** (`ManualTransferProvider` aktif default tanpa akun PG + `MidtransSnapProvider` dengan verifikasi webhook SHA-512 siap colok), Admin CRUD paket, generator batch kode sekolah (1–500 kode unik), dan Executive Business Analytics.
-- **`questions`**: Bank soal berversi (`QuestionVersion` SSoT), kategori/mapel/topik/kompetensi, wacana stimulus bersama (`QuestionStimulus`), bobot opsi TKP (1–5), media URL, upload gambar otomatis kompres **WebP** (Pillow), bulk import soal **CSV & Excel (`.xlsx`)** + template CSV, review manual ber-rubrik, audit trail, dan AI Question Generator (Google Gemini).
-- **`exams`**: Manajemen ujian, kebijakan waktu/kuota/acak soal & opsi, enrollment akses (`ExamEnrollment`), kebijakan integritas anti-curang (`require_fullscreen`, `disable_copy_paste`, `max_violations`, `auto_submit_on_violation`), blueprint, immutable `AssessmentRevision` + snapshot subtest/stimulus/soal/opsi, leaderboard per ujian, dan command `seed_demo`.
-- **`attempts`**: Pengerjaan CAT peserta (single choice, multi-select partial, TKP option-score, short answer & numerical auto-grade, essay manual grading), timer & auto-expire, skor total & skor per subtest + passing grade, riwayat attempt peserta, **proctoring ringan** (`AttemptProctoringEvent`, deteksi sesi ganda & auto-submit pelanggaran), **Export Rekap Nilai CSV** (Excel UTF-8 BOM + subtest dinamis + pelanggaran), dan analisis psikometri **CTT** (KR-20 & Cronbach's Alpha).
+### Status Keseluruhan Roadmap
+| Fase | Backend (`giras-backend`) | Frontend (`../giras-frontend`) |
+| --- | --- | --- |
+| **Fase 1 — Core & Market Validation** | ✅ **100% Selesai** (Tasks `1.0`–`1.10`, commits `b018c53`, `607ada1`, `e2e1698`) | ✅ **100% Selesai** (Tasks `FE-1`–`FE-4`, commit `6cbc938`, 28/28 Vitest OK) |
+| **Fase 2 — Institutional B2B (Sekolah & Bimbel)** | ✅ **100% Selesai** (Tasks `2.1`–`2.8`, commit `bd1aec1`, **117/117 test OK**) | ⏳ **Siap Dimulai**: Tasks `FE-2.1`, `FE-2.2`, `FE-2.3` |
+| **Fase 3 — Corporate & Training** | ⏳ Belum dimulai | ⏳ Belum dimulai |
+| **Fase 4 — Specialized Assessment** | ⏳ Belum dimulai | ⏳ Belum dimulai |
 
----
-
-## Struktur Direktori Utama
-
-```text
-.github/workflows/ci.yml        CI GitHub Actions (MySQL 8.0, ruff, check, migrations, OpenAPI, tests)
-Dockerfile                      Multi-stage Python 3.12 non-root image + HEALTHCHECK
-docker-compose.prod.yml         Stack produksi: MySQL 8.0 + Redis 7 + Backend Gunicorn + Frontend Nginx
-gunicorn.conf.py                Konfigurasi Gunicorn produksi (gthread, max_requests + jitter)
-docker/entrypoint.sh            Collectstatic, migrasi opsional, jalankan Gunicorn
-scripts/backup_mysql.sh         Backup MySQL terkompresi gzip + retensi otomatis (siap cron harian)
-scripts/load_test_tryout.py     CLI load-test konkuren (P50/P95/P99 & RPS) untuk uji Tryout Akbar
-docs/DEPLOYMENT.md              Panduan deploy VPS Indonesia, HTTPS/Caddy, .env.prod & backup cron
-
-config/                         Settings, URLs, JWT auth/blacklist, RBAC, throttling, pagination, X-Request-ID middleware, cache, health probes
-accounts/                       Public auth lifecycle, ParticipantProfile, email verify, reset password, UU PDP
-billing/                        TryoutPackage, Voucher, Order, Manual/Midtrans providers, Admin CRUD & Analytics
-questions/                      Bank soal, AI generation, review workflow, CSV/XLSX bulk import, WebP media upload
-exams/                          Exam CRUD, policies, enrollment, blueprints, immutable snapshots, leaderboard, seed_demo
-attempts/                       CAT attempt engine, scoring, CTT analysis, proctoring audit, Excel CSV export
-```
+### Cara Melanjutkan di Sesi Berikutnya
+1. Mulai langsung dari **Frontend Task FE-2.1** di `../giras-frontend` (*Fondasi Multi-Tenant UI, Switcher Organisasi, Manajemen Cabang/Anggota/Import CSV/Kelas & Dashboard Kuota Langganan B2B*).
+2. Rencana implementasi FE-2.1 sudah siap (rangkuman detail di bagian bawah dokumen ini); minta persetujuan user terlebih dahulu sebelum mulai menulis kode sesuai `AGENTS.md`.
+3. Setelah `FE-2.1` selesai, lanjut berurutan ke `FE-2.2` dan `FE-2.3` (masing-masing tulis rencana → tunggu persetujuan → implementasi → `npm run lint`, `npm run test`, `npm run build`).
+4. Jangan melakukan `git push` kecuali diminta eksplisit oleh user.
 
 ---
 
-## Status Paket Launch (Terselesaikan)
+## Keputusan Arsitektur yang Sudah Disepakati Pengguna
 
-1. **Tahap 0–6 & Assessment Fase A–C**: Fondasi RBAC, bank soal berversi, AI generator, immutable snapshot, CTT, subtest TWK/TIU/TKP, bobot opsi 1–5, stimulus bersama, auto-grade numerik/isian, history, dan leaderboard.
-2. **Paket Launch #1 (Public Auth & UU PDP)**: Registrasi publik, login username/email, verifikasi email, reset password, profil peserta, dan anonimisasi akun UU PDP.
-3. **Paket Launch #2 (Performa & Ketahanan CBT)**: Offline auto-save queue, KaTeX math rendering, kompresi aset WebP, dan `React.lazy` code splitting (frontend).
-4. **Paket Launch #3 (Production Ops & DevOps)**: WhiteNoise, MySQL `utf8mb4` + pooling, Redis cache opsional, timezone WIB (`Asia/Jakarta`), `/api/health/ready/`, Dockerfile, `docker-compose.prod.yml`, backup script, dan `docs/DEPLOYMENT.md`.
-5. **Paket Launch #4 (Monetisasi Fleksibel Tanpa Akun PG)**: Katalog paket dinamis, voucher diskon & kode akses sekolah 100%, transfer manual/QRIS statis + approval admin, serta adapter & webhook Midtrans SHA-512 siap pakai.
-6. **Paket Launch #5 (Operasional Konten & Sekolah)**: Bulk import soal CSV/Excel `.xlsx` + template CSV + dry run, export rekap nilai peserta CSV Excel-ready per ujian & subtest, dan cetak rapor PDF di frontend.
-7. **Paket Launch #6 (Integritas Ujian & Anti-Curang CBT)**: Kebijakan fullscreen/copy-paste/max_violations di `Exam`, `AttemptProctoringEvent`, deteksi sesi ganda, auto-submit pelanggaran, audit proctoring staff, dan kolom pelanggaran di CSV.
-8. **Paket Launch #7 (Zero-Django-Admin Ops & WebP Upload)**: Upload gambar soal otomatis WebP (`/api/questions/media/upload/`), Admin CRUD paket, generator batch 1–500 kode sekolah, dan Executive Business Analytics API.
-9. **Paket Launch #8 (SEO, PWA Android & Skalabilitas Tryout Akbar)**: Caching berversi berbasis Redis/Django cache untuk katalog publik & leaderboard (`config/cache_utils.py`, invalidasi otomatis saat submit/update), CLI load-test `scripts/load_test_tryout.py`, serta SEO/OpenGraph, `robots.txt`, `sitemap.xml`, dan PWA installable (`manifest.webmanifest` + `sw.js`) di frontend.
+### Fase 1
+1. `REFERENSI_GIRAS.md` berada di `docs/REFERENSI_GIRAS.md`; `AGENTS.md` tidak diubah.
+2. Nilai enum `QuestionVersion.WorkflowStatus` di DB (`PENDING_REVIEW`, `RETIRED`) dipertahankan; alias `canonical_status` (`review`, `archived`) disediakan secara aditif.
+3. Kepatuhan Bagian 14 wajib dijaga (0 klaim resmi/sertifikat/IQ/CAT BKN/SNPMB; setiap `Exam` & `TryoutPackage` memiliki `assessment_status` + `effective_disclaimer`).
+
+### Fase 2 (Institutional B2B)
+1. **Urutan**: Selesaikan Backend **Tasks 2.1–2.8** terlebih dahulu (✅ selesai), lalu lanjut Frontend **Tasks FE-2.1–FE-2.3**.
+2. **Multi-Organization Membership**: 1 `User` dapat tergabung di lebih dari 1 organisasi via `OrganizationMember`, dengan konteks tenant eksplisit pada URL (`/api/organizations/<org_id>/...`).
+3. **CSV Student Import**: Mendukung 2 mode dalam 1 file — menautkan akun yang sudah ada (tanpa mengubah password) **dan** auto-create akun baru (`must_change_password=True`, password acak sementara dikembalikan **sekali** di HTTP response dan tidak pernah dicatat plaintext di `AuditLog`).
+4. **Bank Soal Global untuk Institusi**: Institusi berlangganan dapat membaca & memakai soal `PLATFORM_PUBLIC` berstatus `PUBLISHED` secara *read-only* di ujian internalnya, dikontrol oleh `SubscriptionPlan.can_use_platform_bank` (fallback `organization.settings['can_use_platform_bank']` jika belum memiliki record langganan).
+
+---
+
+## Ringkasan Arsitektur Backend (Django 6.1 + DRF 3.18 + MySQL 8.0)
+
+- **`config`**: JWT auth (username/email + token blacklist), RBAC 4 role global (`Participant`, `Author`, `Reviewer`, `Admin`), rate throttling, OpenAPI 3 (`drf-spectacular`), server-side pagination (`config/pagination.py`), pluggable background tasks, Redis versioned cache (`config/cache_utils.py`), `RequestIDAndTimingMiddleware` (termasuk konteks IP untuk audit), WhiteNoise, serta `/api/health/` & `/api/health/ready/`.
+- **`accounts`**: Registrasi publik & `ParticipantProfile` (`education_level`, `target_exam_category`, `must_change_password`, `allow_public_ranking`), verifikasi email, reset/ubah password (otomatis membersihkan `must_change_password`), penonaktifan & anonimisasi UU PDP, serta **Central `AuditLog`** (`accounts/audit.py`, sanitasi PII, endpoint read-only `GET /api/admin/audit-logs/`).
+- **`organizations`** *(Baru — Fase 2)*: Fondasi multi-tenant (`Organization`, `OrganizationBranch`, `OrganizationMember` dengan 5 role `ORG_ADMIN`/`PRINCIPAL`/`TEACHER`/`PROCTOR`/`STUDENT`, `ClassGroup`, `ClassGroupMember`), RBAC scoped (`IsOrgMember`, `IsOrgStaff`, `IsOrgTeachingStaff`, `IsOrgReportingRole`, `IsOrgAdmin`), bulk CSV import anggota + template, serta security audit IDOR matrix & anti-N+1 tests (`organizations/test_security_hardening.py`).
+- **`questions`**: Master taxonomy dinamis (`MarketCategory`, `EducationLevel`, `ExamType`, `AssessmentCategory`, `ExamPromptProfile`), 10 master data REST API (`/api/master/...`), bank soal berversi (`QuestionVersion` SSoT + `Question.code` unik + metadata 5.1), isolasi konten multi-tenant (`ContentVisibility`: `PLATFORM_PUBLIC`/`ORG_PRIVATE`/`ORG_SHARED` + `questions/org_views.py`), pelaporan soal bermasalah (`QuestionIssueReport`), upload gambar WebP, bulk import CSV/XLSX, review ber-rubrik, dan AI Question Generator (Gemini).
+- **`exams`**: Manajemen ujian (`ExamVisibility`: `PUBLIC`/`ORG_ONLY`, `AssessmentStatus` Bagian 14, `access_token`), `AssessmentBlueprint` + REST API (`/api/exams/blueprints/...`), immutable `AssessmentRevision` (termasuk `penalty_per_wrong` & auto-section dari blueprint), `ExamSession` (reguler/susulan/remedial, `allow_late_join_minutes`, `target_class_groups`, `eligible_users`), leaderboard SQL terisolasi tenant + privasi `allow_public_ranking`, serta `exams/org_views.py`.
+- **`attempts`**: CBT engine (single/multi/TKP option-score/short-answer/numerical/essay, `PENALTY` negative marking, ragu-ragu persisten `is_marked_for_review`, resume guard `409 Conflict`, FK `participant` + `organization` + `class_group`), heartbeat (`POST /api/attempts/<id>/heartbeat/`), **Live Proctor Monitor & Incident Controls** (`attempts/proctor_service.py` & `org_proctor_views.py`: `monitor`, `extend-time`, `force-submit`), **Antrean Koreksi Uraian Per Tenant** (`attempts/grading_service.py` & `org_grading_views.py`), **Laporan Akademik Institusi, Ranking Internal & Export CSV** (`attempts/org_reports_service.py` & `org_report_views.py`), diagnostik per mapel/topik/kompetensi (`attempts/diagnostics.py`), dan CTT lengkap (KR-20, Cronbach's Alpha, `discrimination_index`, `item_total_correlation`, `is_effective`).
+- **`billing`**: Katalog paket B2C (`TryoutPackage`), `Voucher` + batch generator, `Order` (termasuk `REFUNDED` + `refund_order`), `ManualTransferProvider` & `MidtransSnapProvider`, Executive Analytics, serta **Monetisasi B2B** (`SubscriptionPlan`, `OrganizationSubscription`, `billing/subscription_service.py` untuk penegakan kuota seat/staf/ujian & `can_use_platform_bank`, serta `billing/subscription_views.py`).
 
 ---
 
 ## Ringkasan Endpoint API Utama
 
-### Health, Docs & Auth (`/api/auth/`)
+### Health, Docs, Auth, Audit & Taxonomy
 ```text
-GET  /api/health/                                 Liveness & cek DB
-GET  /api/health/ready/                           Readiness (DB latency, cache, timezone, versi)
-GET  /api/schema/ | /api/docs/ | /api/redoc/      OpenAPI 3 & Swagger UI
-POST /api/auth/register/                          Registrasi publik Participant (default GENERAL, + UU PDP consent)
-POST /api/auth/token/ | /api/auth/token/refresh/  JWT login (username atau email)
-POST /api/auth/logout/                            Revokasi refresh token (JWT token blacklist)
-GET/PATCH /api/auth/me/                           Profil akun & ParticipantProfile
-POST /api/auth/verify-email/ | resend-verification/
-POST /api/auth/password-reset/ | password-reset/confirm/
-POST /api/auth/change-password/ | deactivate-account/
+GET  /api/health/ | /api/health/ready/
+GET  /api/schema/ | /api/docs/ | /api/redoc/
+POST /api/auth/register/ | token/ | token/refresh/ | logout/
+GET/PATCH /api/auth/me/                                    (termasuk must_change_password, allow_public_ranking)
+POST /api/auth/verify-email/ | resend-verification/ | password-reset/ | password-reset/confirm/ | change-password/ | deactivate-account/
+GET  /api/admin/audit-logs/                                Central AuditLog (Admin, paginated + filter)
+GET  /api/catalog/taxonomy/                                Master taxonomy publik (cached)
+GET/POST /api/catalog/admin/<market-categories|education-levels|exam-categories|exam-types|prompt-profiles>/
+GET/POST /api/master/<subjects|topics|subtopics|competencies|learning-objectives|learning-indicators|sources|tags|stimuli|question-banks>/
 ```
 
-### Billing, Paket, Voucher & Admin Analytics (`/api/billing/`)
+### Billing B2C & Langganan B2B (`/api/billing/`)
 ```text
-GET  /api/billing/packages/ | /packages/<slug>/   Katalog paket publik (+ status is_owned)
-POST /api/billing/vouchers/validate/ | /redeem/   Cek diskon & klaim kode akses 100%
-GET/POST /api/billing/orders/                     Riwayat pesanan & checkout / klaim gratis
-POST /api/billing/orders/<inv>/confirm-transfer/  Peserta kirim referensi transfer manual
-POST /api/billing/orders/<inv>/approve/ | cancel/ Approval Admin (auto-enroll) & pembatalan
-POST /api/billing/webhooks/midtrans/              Webhook Midtrans terverifikasi SHA-512
-GET/POST /api/billing/admin/packages/             Admin CRUD paket (+ PATCH /<id>/)
-GET/POST /api/billing/admin/vouchers/ | /batch/   Admin voucher & generator batch kode sekolah
-GET  /api/billing/admin/analytics/                Executive business & assessment analytics
+GET  /api/billing/packages/ | /packages/<slug>/
+POST /api/billing/vouchers/validate/ | /redeem/
+GET/POST /api/billing/orders/ | /orders/<inv>/confirm-transfer/ | approve/ | cancel/ | refund/
+POST /api/billing/webhooks/midtrans/
+GET/POST /api/billing/admin/packages/ | vouchers/ | vouchers/batch/ | analytics/
+GET  /api/billing/subscription-plans/                      Paket B2B publik aktif
+GET/POST /api/billing/admin/subscription-plans/ (+ PATCH /<plan_id>/)
+GET/POST /api/billing/admin/org-subscriptions/  (+ PATCH /<sub_id>/)
 ```
 
-### Bank Soal, Import & Media (`/api/questions/`)
+### Bank Soal, Ujian & Attempt Global (`/api/questions/`, `/api/exams/`, `/api/attempts/`)
 ```text
-POST /api/questions/                              Buat soal manual (+ media_url)
-POST /api/questions/media/upload/                 Upload gambar soal/stimulus (otomatis WebP)
-GET  /api/questions/import/template/              Unduh template CSV Excel-ready
-POST /api/questions/import/                       Bulk import soal (.csv / .xlsx, dry_run, auto_publish)
-GET  /api/questions/metadata/                     Daftar kategori, bank soal & status konfigurasi AI (Staff)
-POST /api/questions/ai-generation/                Generate soal AI (Gemini v2: 4/5 opsi, TKP 1-5, KaTeX)
-GET  /api/questions/versions/                     Bank soal & review queue (server-side pagination + search)
-GET/PATCH /api/questions/versions/<id>/           Review workflow (submit-review, reviews, publish, retire)
+POST /api/questions/ | media/upload/ | import/ | ai-generation/
+GET  /api/questions/import/template/ | metadata/ | versions/ | issues/
+GET/POST /api/exams/ | /exams/<id>/leaderboard/ | /exams/<id>/revisions/ | /exams/<id>/sessions/ | /exams/blueprints/
+GET  /api/attempts/dashboard-summary/ | /me/
+POST /api/attempts/exams/<id>/start/
+GET  /api/attempts/<id>/questions/ | /result/
+PUT  /api/attempts/<id>/responses/ | POST /submit/ | POST /heartbeat/ | POST /proctoring-events/
 ```
 
-### Ujian, Attempt, Proctoring, Export & CTT (`/api/exams/`, `/api/attempts/`)
+### Portal Institusi Multi-Tenant (`/api/organizations/`)
 ```text
-GET/POST /api/exams/ | /exams/<id>/revisions/     Exam CRUD, snapshot revisions & publish
-GET  /api/exams/<id>/leaderboard/                 Peringkat ujian
-GET  /api/attempts/dashboard-summary/             Ringkasan live dashboard peserta (KPI, tren, diagnostik, paket, rank)
-GET  /api/attempts/me/                            Riwayat attempt peserta (server-side pagination + search)
-POST /api/attempts/exams/<id>/start/              Mulai sesi ujian
-GET  /api/attempts/<id>/questions/ | /result/     Ambil snapshot soal & hasil skor + subtest
-PUT  /api/attempts/<id>/responses/ | POST /submit/ Simpan jawaban & submit ujian
-POST/GET /api/attempts/<id>/proctoring-events/    Log integritas & auto-submit batas pelanggaran
-GET  /api/attempts/exams/<id>/proctoring-summary/ Audit pelanggaran per ujian (Staff)
-GET  /api/attempts/exams/<id>/export-csv/         Export rekap nilai Excel CSV (+ subtest & pelanggaran)
-POST /api/attempts/revisions/<id>/analysis-runs/  Analisis statistik CTT
+GET/POST /api/organizations/                               Daftar org user (Admin: semua org + create org)
+GET/PATCH /api/organizations/<org_id>/
+GET/POST /api/organizations/<org_id>/branches/             (+ PATCH/DELETE /<branch_id>/)
+GET/POST /api/organizations/<org_id>/members/              (+ PATCH/DELETE /<member_id>/)
+GET/POST /api/organizations/<org_id>/members/import-template/ | /members/import/
+GET/POST /api/organizations/<org_id>/classes/              (+ PATCH/DELETE /<class_id>/ & /<class_id>/members/)
+GET/POST /api/organizations/<org_id>/question-banks/ | stimuli/ | questions/ | questions/import/
+GET/POST /api/organizations/<org_id>/exams/ | /exams/<id>/revisions/ | /exams/<id>/sessions/ | /my-sessions/
+GET  /api/organizations/<org_id>/sessions/<session_id>/monitor/
+POST /api/organizations/<org_id>/attempts/<attempt_id>/extend-time/ | force-submit/
+GET  /api/organizations/<org_id>/grading-queue/ | /sessions/<session_id>/grading-queue/
+POST /api/organizations/<org_id>/attempts/<attempt_id>/responses/<response_id>/grade/
+GET  /api/organizations/<org_id>/reports/overview/ | ranking/ | students/<user_id>/
+GET  /api/organizations/<org_id>/sessions/<session_id>/export-csv/
+GET  /api/organizations/<org_id>/subscription/
 ```
 
 ---
 
-## Perintah Penting (Lokal)
+## Rencana Ringkas Frontend Fase 2 (`../giras-frontend`) — Menunggu Eksekusi
 
+| Task | Status | Ruang Lingkup Utama |
+| --- | :---: | --- |
+| **FE-2.1** | ⏳ **Berikutnya** *(Plan siap, tunggu persetujuan)* | Sinkronisasi `must_change_password` (banner di `AppLayout` + refresh `/me` saat ubah password) & toggle `allow_public_ranking` di `ProfilePage`; domain `src/domains/organization/` (types, API client, `orgContextStore`, hooks); `OrgSwitcher` di `AppSidebar`; halaman `/org/:orgId/manage` (profil, cabang, anggota + dialog CSV import dry-run/commit dengan *one-time* `temporary_password`, kelas + anggota kelas), `/org/:orgId/subscription` (status paket, progress kuota, warning >=80%/expired, riwayat), dan `/staff/organizations` (Admin B2B: orgs, `SubscriptionPlan`, `OrganizationSubscription` + override); +3 Vitest suites. |
+| **FE-2.2** | ⏳ Menunggu | Portal Bank Soal Organisasi (+ toggle baca bank global `include_platform`), Manajemen Ujian `ORG_ONLY` & Sesi Kelas/Susulan/Remedial (`/org/:orgId/exams`), halaman jadwal sesi siswa (`/org/:orgId/my-sessions`), Live Proctor Console (`/org/:orgId/sessions/:sessionId/monitor` + dialog `extend-time` & `force-submit`), dan integrasi heartbeat `POST /api/attempts/:id/heartbeat/` di `ExamAttemptPage`. |
+| **FE-2.3** | ⏳ Menunggu | Antrean Koreksi Uraian (`ESSAY`) per organisasi/sesi (`/org/:orgId/grading`), Dashboard Laporan Akademik Institusi (`/org/:orgId/reports`: overview kelas/cabang/mapel/topik/kompetensi, ranking internal dengan indikator anonim, detail progres per siswa, dan tombol export CSV nilai sesi), plus update `docs/GAP_ANALYSIS.md` menandai Fase 2 100% selesai. |
+
+---
+
+## Perintah Verifikasi Cepat
+
+### Backend (`giras-backend`)
 ```bash
-# Migrasi & seed demo lokal (akun password: password123 + paket & voucher GIRAS50, SEKOLAHGRATIS)
-myvenv/bin/python manage.py migrate
-myvenv/bin/python manage.py seed_demo
-
-# Verifikasi lengkap (lint, system check, deploy check, OpenAPI, seluruh 59 unit test)
 myvenv/bin/ruff check .
 myvenv/bin/python manage.py check
 myvenv/bin/python manage.py makemigrations --check --dry-run
 myvenv/bin/python manage.py spectacular --validate --file /dev/null
-myvenv/bin/python manage.py test --noinput
-
-# Uji beban konkuren lokal/staging sebelum Tryout Akbar
-myvenv/bin/python scripts/load_test_tryout.py --base-url http://127.0.0.1:8000 --users 50 --requests-per-user 4 --username peserta_demo --password password123
-
-# Jalankan server lokal
-myvenv/bin/python manage.py runserver 0.0.0.0:8000
+myvenv/bin/python manage.py test --noinput   # 117/117 OK
 ```
 
-## Paket Robust #1 & Penyempurnaan Pasca-Launch (Selesai)
-- **AI Question Generator v2 Standar Nasional**: `questions/services/providers/prompts.py` & `google_ai_studio.py` mendukung 4/5 opsi (A–D & A–E), bobot skor TKP CPNS `1–5` (`option_score`), rumus KaTeX (`$...$`), `expected_answer_text`, dan endpoint metadata staff `GET /api/questions/metadata/`.
-- **Server-Side Pagination & Search**: `config/pagination.py` diterapkan ke seluruh endpoint tabel (`questions/versions`, `attempts/me`, `proctoring-summary`, `billing/orders`, `billing/admin/packages`, `billing/admin/vouchers`).
-- **Live Participant Dashboard API**: `GET /api/attempts/dashboard-summary/` (`attempts/dashboard_service.py`) menghitung KPI asli peserta, tren skor, diagnostik per subtes, jadwal ujian aktif, paket aktif, dan leaderboard terbaru tanpa data dummy.
-- **Security Hardening & Observability**:
-  - Dedicated anti-abuse throttling (`RegistrationRateThrottle`, `PasswordResetRateThrottle`, `VoucherRateThrottle`).
-  - JWT refresh-token revocation via `rest_framework_simplejwt.token_blacklist` + endpoint `POST /api/auth/logout/`.
-  - `RequestIDAndTimingMiddleware` (`X-Request-ID` header + log tracing + peringatan slow request `>= 1000ms`).
-  - Composite database indexes pada `Attempt(participant_id, -started_at)`, `QuestionVersion(workflow_status, -created_at)`, `QuestionVersion(is_ai_generated, workflow_status)`, dan `Voucher(is_active, -created_at)`.
-  - Akun peserta seumur hidup lintas jenjang (default `GENERAL` saat registrasi).
-
-## Status Kesiapan Go-Live
-Seluruh **Paket Launch #1 sampai #8** dan **Paket Robust #1** telah selesai dan terverifikasi (**59/59 test lulus**). Sistem siap untuk uji coba end-to-end dan deployment ke server produksi Indonesia (lihat `docs/DEPLOYMENT.md`).
+### Frontend (`../giras-frontend`)
+```bash
+npm run lint    # ESLint 0 error
+npm run test    # Vitest (saat ini 10/10 file, 28/28 tests OK)
+npm run build   # tsc -b && vite build
+```
