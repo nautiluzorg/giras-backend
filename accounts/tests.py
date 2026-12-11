@@ -204,3 +204,23 @@ class PublicAuthLifecycleTests(TestCase):
             format='json',
         )
         self.assertEqual(bad_patch.status_code, 400)
+
+        # Toggle allow_public_ranking via PATCH /api/auth/me/
+        self.assertTrue(patch_dynamic.data['profile']['allow_public_ranking'])
+        opt_out = auth_client.patch(
+            '/api/auth/me/',
+            data={'allow_public_ranking': False},
+            format='json',
+        )
+        self.assertEqual(opt_out.status_code, 200)
+        self.assertFalse(opt_out.data['profile']['allow_public_ranking'])
+        # Existing profile fields stay intact when only allow_public_ranking is sent
+        self.assertEqual(opt_out.data['profile']['full_name'], 'Andi Wijaya')
+
+        opt_in = auth_client.patch(
+            '/api/auth/me/',
+            data={'allow_public_ranking': True},
+            format='json',
+        )
+        self.assertEqual(opt_in.status_code, 200)
+        self.assertTrue(opt_in.data['profile']['allow_public_ranking'])

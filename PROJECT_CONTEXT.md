@@ -21,14 +21,14 @@ Catatan konteks terkini project agar pekerjaan, pengembangan lanjutan, dan deplo
 | Fase | Backend (`giras-backend`) | Frontend (`../giras-frontend`) |
 | --- | --- | --- |
 | **Fase 1 — Core & Market Validation** | ✅ **100% Selesai** (Tasks `1.0`–`1.10`, commits `b018c53`, `607ada1`, `e2e1698`) | ✅ **100% Selesai** (Tasks `FE-1`–`FE-4`, commit `6cbc938`, 28/28 Vitest OK) |
-| **Fase 2 — Institutional B2B (Sekolah & Bimbel)** | ✅ **100% Selesai** (Tasks `2.1`–`2.8`, commit `bd1aec1`, **117/117 test OK**) | ⏳ **Siap Dimulai**: Tasks `FE-2.1`, `FE-2.2`, `FE-2.3` |
+| **Fase 2 — Institutional B2B (Sekolah & Bimbel)** | ✅ **100% Selesai** (Tasks `2.1`–`2.8` + sync `allow_public_ranking`, **117/117 test OK**) | ✅ **100% Selesai** (Tasks `FE-2.1`–`FE-2.3`, **14/14 file, 41/41 Vitest OK**) |
 | **Fase 3 — Corporate & Training** | ⏳ Belum dimulai | ⏳ Belum dimulai |
 | **Fase 4 — Specialized Assessment** | ⏳ Belum dimulai | ⏳ Belum dimulai |
 
 ### Cara Melanjutkan di Sesi Berikutnya
-1. Mulai langsung dari **Frontend Task FE-2.1** di `../giras-frontend` (*Fondasi Multi-Tenant UI, Switcher Organisasi, Manajemen Cabang/Anggota/Import CSV/Kelas & Dashboard Kuota Langganan B2B*).
-2. Rencana implementasi FE-2.1 sudah siap (rangkuman detail di bagian bawah dokumen ini); minta persetujuan user terlebih dahulu sebelum mulai menulis kode sesuai `AGENTS.md`.
-3. Setelah `FE-2.1` selesai, lanjut berurutan ke `FE-2.2` dan `FE-2.3` (masing-masing tulis rencana → tunggu persetujuan → implementasi → `npm run lint`, `npm run test`, `npm run build`).
+1. Seluruh **Fase 1** dan **Fase 2 (Institutional B2B — Backend & Frontend)** telah selesai 100%.
+2. Langkah berikutnya adalah memulai perencanaan **Fase 3 — Corporate & Training** (kursus/modul/pre-post test, `JobRequisition`/kandidat/tahapan seleksi bertingkat, invitation link privat, tipe soal `MATCHING`/case-study, laporan HR, dan sertifikat internal non-resmi) sesuai `docs/REFERENSI_GIRAS.md`.
+3. Tetap patuhi `AGENTS.md`: tulis rencana detail dulu → tunggu persetujuan user → implementasi per task kecil → verifikasi penuh (`ruff`/`test`/`lint`/`build`).
 4. Jangan melakukan `git push` kecuali diminta eksplisit oleh user.
 
 ---
@@ -119,13 +119,13 @@ GET  /api/organizations/<org_id>/subscription/
 
 ---
 
-## Rencana Ringkas Frontend Fase 2 (`../giras-frontend`) — Menunggu Eksekusi
+## Ringkasan Frontend Fase 2 (`../giras-frontend`) — ✅ 100% Selesai
 
 | Task | Status | Ruang Lingkup Utama |
 | --- | :---: | --- |
-| **FE-2.1** | ⏳ **Berikutnya** *(Plan siap, tunggu persetujuan)* | Sinkronisasi `must_change_password` (banner di `AppLayout` + refresh `/me` saat ubah password) & toggle `allow_public_ranking` di `ProfilePage`; domain `src/domains/organization/` (types, API client, `orgContextStore`, hooks); `OrgSwitcher` di `AppSidebar`; halaman `/org/:orgId/manage` (profil, cabang, anggota + dialog CSV import dry-run/commit dengan *one-time* `temporary_password`, kelas + anggota kelas), `/org/:orgId/subscription` (status paket, progress kuota, warning >=80%/expired, riwayat), dan `/staff/organizations` (Admin B2B: orgs, `SubscriptionPlan`, `OrganizationSubscription` + override); +3 Vitest suites. |
-| **FE-2.2** | ⏳ Menunggu | Portal Bank Soal Organisasi (+ toggle baca bank global `include_platform`), Manajemen Ujian `ORG_ONLY` & Sesi Kelas/Susulan/Remedial (`/org/:orgId/exams`), halaman jadwal sesi siswa (`/org/:orgId/my-sessions`), Live Proctor Console (`/org/:orgId/sessions/:sessionId/monitor` + dialog `extend-time` & `force-submit`), dan integrasi heartbeat `POST /api/attempts/:id/heartbeat/` di `ExamAttemptPage`. |
-| **FE-2.3** | ⏳ Menunggu | Antrean Koreksi Uraian (`ESSAY`) per organisasi/sesi (`/org/:orgId/grading`), Dashboard Laporan Akademik Institusi (`/org/:orgId/reports`: overview kelas/cabang/mapel/topik/kompetensi, ranking internal dengan indikator anonim, detail progres per siswa, dan tombol export CSV nilai sesi), plus update `docs/GAP_ANALYSIS.md` menandai Fase 2 100% selesai. |
+| **FE-2.1** | ✅ **Selesai** | Sinkronisasi `must_change_password` (banner di `AppLayout` + refresh `/me` saat ubah password) & toggle `allow_public_ranking` di `ProfilePage` (+ writable di `PATCH /api/auth/me/`); domain `src/domains/organization/` (types, API client, `orgContextStore`, hooks); `OrgSwitcher` di `AppSidebar`; `/org/:orgId/manage`, `/org/:orgId/subscription`, dan `/staff/organizations`; +3 Vitest suites. |
+| **FE-2.2** | ✅ **Selesai** | Portal Bank Soal Organisasi (`/org/:orgId/questions` + toggle `include_platform` read-only), Manajemen Ujian `ORG_ONLY`, Revisi & Sesi Kelas/Susulan/Remedial (`/org/:orgId/exams`), Jadwal Sesi Siswa (`/org/:orgId/my-sessions`), Live Proctor Console (`/org/:orgId/sessions/:sessionId/monitor` + `extend-time` & `force-submit`), dan integrasi heartbeat `POST /api/attempts/:id/heartbeat/` di `ExamAttemptPage`. |
+| **FE-2.3** | ✅ **Selesai** | Antrean Koreksi Uraian (`ESSAY`) per organisasi/sesi (`/org/:orgId/grading`), Dashboard Laporan Akademik Institusi (`/org/:orgId/reports`: overview kelas/cabang/mapel/topik/kompetensi, ranking internal dengan indikator anonim, detail rapor progres siswa, dan export CSV nilai sesi), plus update `docs/GAP_ANALYSIS.md` menandai Fase 2 100% selesai. |
 
 ---
 
@@ -143,6 +143,6 @@ myvenv/bin/python manage.py test --noinput   # 117/117 OK
 ### Frontend (`../giras-frontend`)
 ```bash
 npm run lint    # ESLint 0 error
-npm run test    # Vitest (saat ini 10/10 file, 28/28 tests OK)
+npm run test    # Vitest (saat ini 14/14 file, 41/41 tests OK)
 npm run build   # tsc -b && vite build
 ```

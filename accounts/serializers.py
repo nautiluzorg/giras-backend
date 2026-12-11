@@ -132,6 +132,7 @@ class UpdateMyProfileInputSerializer(serializers.Serializer):
     province = serializers.CharField(max_length=100, required=False, allow_blank=True)
     city = serializers.CharField(max_length=100, required=False, allow_blank=True)
     institution_name = serializers.CharField(max_length=200, required=False, allow_blank=True)
+    allow_public_ranking = serializers.BooleanField(required=False)
 
 
 class VerifyEmailInputSerializer(serializers.Serializer):

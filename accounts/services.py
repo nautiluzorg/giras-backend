@@ -86,6 +86,9 @@ def update_participant_profile(user, validated_data: dict) -> ParticipantProfile
         normalized_target = validated_data['target_assessment'].strip().upper()
         profile.target_assessment = normalized_target or ParticipantProfile.TargetAssessment.GENERAL
 
+    if 'allow_public_ranking' in validated_data:
+        profile.allow_public_ranking = bool(validated_data['allow_public_ranking'])
+
     for field, value in taxonomy_fields.items():
         setattr(profile, field, value)
 
