@@ -61,6 +61,8 @@ class ParticipantProfileSerializer(serializers.ModelSerializer):
             'institution_name',
             'email_verified',
             'email_verified_at',
+            'must_change_password',
+            'allow_public_ranking',
             'privacy_consent_accepted_at',
             'privacy_policy_version',
         ]
@@ -69,6 +71,7 @@ class ParticipantProfileSerializer(serializers.ModelSerializer):
             'target_exam_category',
             'email_verified',
             'email_verified_at',
+            'must_change_password',
             'privacy_consent_accepted_at',
             'privacy_policy_version',
         ]

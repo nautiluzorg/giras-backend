@@ -1,5 +1,12 @@
 from django.urls import path
 
+from .subscription_views import (
+    AdminOrgSubscriptionDetailAPIView,
+    AdminOrgSubscriptionListCreateAPIView,
+    AdminSubscriptionPlanDetailAPIView,
+    AdminSubscriptionPlanListCreateAPIView,
+    PublicSubscriptionPlanListAPIView,
+)
 from .views import (
     AdminAnalyticsAPIView,
     AdminBatchVoucherCreateAPIView,
@@ -75,5 +82,31 @@ urlpatterns = [
         'admin/analytics/',
         AdminAnalyticsAPIView.as_view(),
         name='billing-admin-analytics',
+    ),
+    # B2B Institutional Subscription Plans & Organization Subscriptions (Task 2.7)
+    path(
+        'subscription-plans/',
+        PublicSubscriptionPlanListAPIView.as_view(),
+        name='billing-subscription-plan-list',
+    ),
+    path(
+        'admin/subscription-plans/',
+        AdminSubscriptionPlanListCreateAPIView.as_view(),
+        name='billing-admin-subscription-plan-list-create',
+    ),
+    path(
+        'admin/subscription-plans/<int:plan_id>/',
+        AdminSubscriptionPlanDetailAPIView.as_view(),
+        name='billing-admin-subscription-plan-detail',
+    ),
+    path(
+        'admin/org-subscriptions/',
+        AdminOrgSubscriptionListCreateAPIView.as_view(),
+        name='billing-admin-org-subscription-list-create',
+    ),
+    path(
+        'admin/org-subscriptions/<int:sub_id>/',
+        AdminOrgSubscriptionDetailAPIView.as_view(),
+        name='billing-admin-org-subscription-detail',
     ),
 ]

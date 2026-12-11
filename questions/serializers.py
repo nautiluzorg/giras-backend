@@ -211,6 +211,8 @@ class QuestionStatusHistorySerializer(serializers.ModelSerializer):
 
 class QuestionVersionListSerializer(serializers.ModelSerializer):
     question_code = serializers.CharField(source='question.code', read_only=True)
+    organization = serializers.IntegerField(source='question.organization_id', read_only=True)
+    visibility = serializers.CharField(source='question.visibility', read_only=True)
     canonical_status = serializers.CharField(read_only=True)
     option_count = serializers.SerializerMethodField()
 
@@ -220,6 +222,8 @@ class QuestionVersionListSerializer(serializers.ModelSerializer):
             'id',
             'question',
             'question_code',
+            'organization',
+            'visibility',
             'version_number',
             'workflow_status',
             'canonical_status',
@@ -243,6 +247,8 @@ class QuestionVersionListSerializer(serializers.ModelSerializer):
 
 class QuestionVersionDetailSerializer(serializers.ModelSerializer):
     question_code = serializers.CharField(source='question.code', read_only=True)
+    organization = serializers.IntegerField(source='question.organization_id', read_only=True)
+    visibility = serializers.CharField(source='question.visibility', read_only=True)
     canonical_status = serializers.CharField(read_only=True)
     options = QuestionVersionOptionSerializer(many=True, read_only=True)
     reviews = QuestionReviewSerializer(many=True, read_only=True)
@@ -257,6 +263,8 @@ class QuestionVersionDetailSerializer(serializers.ModelSerializer):
             'id',
             'question',
             'question_code',
+            'organization',
+            'visibility',
             'version_number',
             'workflow_status',
             'canonical_status',

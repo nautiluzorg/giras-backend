@@ -14,9 +14,11 @@ from config.permissions import ROLE_ADMIN, ROLE_REVIEWER, user_has_any_role
 
 from .models import (
     AssessmentCategory,
+    ContentVisibility,
     EducationLevel,
     Question,
     QuestionAuditLog,
+    QuestionBankItem,
     QuestionSource,
     QuestionStatusHistory,
     QuestionVersion,
@@ -227,11 +229,31 @@ def bulk_import_questions(
     user,
     auto_publish: bool = False,
     dry_run: bool = False,
+    organization=None,
+    visibility: str | None = None,
+    question_bank=None,
+    allow_auto_publish: bool = False,
 ) -> dict:
-    if auto_publish and not user_has_any_role(user, {ROLE_REVIEWER, ROLE_ADMIN}):
+    if (
+        auto_publish
+        and not allow_auto_publish
+        and not user_has_any_role(user, {ROLE_REVIEWER, ROLE_ADMIN})
+    ):
         raise PermissionDenied(
             'Hanya Reviewer atau Admin yang dapat menggunakan opsi auto_publish saat import.'
         )
+
+    if question_bank is not None and organization is not None:
+        if question_bank.organization_id != organization.id:
+            raise ValidationError(
+                {'question_bank_id': 'Bank soal tidak berasal dari organisasi ini.'}
+            )
+
+    resolved_visibility = visibility or (
+        ContentVisibility.ORG_PRIVATE
+        if organization is not None
+        else ContentVisibility.PLATFORM_PUBLIC
+    )
 
     parsed_rows = _read_rows_from_upload(uploaded_file)
     if not parsed_rows:
@@ -407,6 +429,8 @@ def bulk_import_questions(
                 question = Question.objects.create(
                     exam=None,
                     code=item['question_code'],
+                    organization=organization,
+                    visibility=resolved_visibility,
                     question_text=item['question_text'],
                     order=idx,
                     question_type=item['question_type'],
@@ -420,6 +444,12 @@ def bulk_import_questions(
                     source=source,
                     author=user,
                 )
+                if question_bank is not None:
+                    QuestionBankItem.objects.get_or_create(
+                        bank=question_bank,
+                        question=question,
+                        defaults={'added_by': user},
+                    )
                 version = QuestionVersion.objects.create(
                     question=question,
                     version_number=1,

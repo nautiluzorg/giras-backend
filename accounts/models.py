@@ -43,6 +43,8 @@ class ParticipantProfile(models.Model):
     institution_name = models.CharField(max_length=200, blank=True)
     email_verified = models.BooleanField(default=False)
     email_verified_at = models.DateTimeField(null=True, blank=True)
+    must_change_password = models.BooleanField(default=False)
+    allow_public_ranking = models.BooleanField(default=True)
     privacy_consent_accepted_at = models.DateTimeField(null=True, blank=True)
     privacy_policy_version = models.CharField(max_length=20, blank=True, default='1.0')
     created_at = models.DateTimeField(auto_now_add=True)
@@ -67,6 +69,19 @@ class AuditLog(models.Model):
         REVISION_PUBLISHED = 'REVISION_PUBLISHED', 'Assessment Revision Published'
         ROLE_ASSIGNED = 'ROLE_ASSIGNED', 'Role Assigned'
         ACCOUNT_DEACTIVATED = 'ACCOUNT_DEACTIVATED', 'Account Deactivated'
+        ORG_CREATED = 'ORG_CREATED', 'Organization Created'
+        ORG_UPDATED = 'ORG_UPDATED', 'Organization Updated'
+        ORG_MEMBER_ADDED = 'ORG_MEMBER_ADDED', 'Organization Member Added'
+        ORG_MEMBER_UPDATED = 'ORG_MEMBER_UPDATED', 'Organization Member Updated'
+        ORG_MEMBERS_IMPORTED = 'ORG_MEMBERS_IMPORTED', 'Organization Members Imported'
+        CLASS_GROUP_CREATED = 'CLASS_GROUP_CREATED', 'Class Group Created'
+        CLASS_GROUP_UPDATED = 'CLASS_GROUP_UPDATED', 'Class Group Updated'
+        ATTEMPT_TIME_EXTENDED = 'ATTEMPT_TIME_EXTENDED', 'Attempt Time Extended'
+        ATTEMPT_FORCE_SUBMITTED = 'ATTEMPT_FORCE_SUBMITTED', 'Attempt Force Submitted'
+        SUBSCRIPTION_PLAN_CREATED = 'SUBSCRIPTION_PLAN_CREATED', 'Subscription Plan Created'
+        SUBSCRIPTION_PLAN_UPDATED = 'SUBSCRIPTION_PLAN_UPDATED', 'Subscription Plan Updated'
+        ORG_SUBSCRIPTION_CREATED = 'ORG_SUBSCRIPTION_CREATED', 'Organization Subscription Created'
+        ORG_SUBSCRIPTION_UPDATED = 'ORG_SUBSCRIPTION_UPDATED', 'Organization Subscription Updated'
 
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,

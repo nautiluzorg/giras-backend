@@ -1,4 +1,5 @@
 from django.core.cache import cache
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
@@ -10,9 +11,20 @@ from accounts.audit import record_audit_log
 from accounts.models import AuditLog
 from attempts.leaderboard_service import get_exam_top_leaderboard_attempts
 from config.cache_utils import get_leaderboard_cache_key
-from config.permissions import IsAdminRole, IsInternalStaff
+from config.permissions import IsAdminRole, IsInternalStaff, is_admin_user
+from organizations.permissions import (
+    ORG_STAFF_ROLES,
+    get_user_organization_ids,
+    user_has_org_role,
+)
 
-from .models import AssessmentBlueprint, AssessmentRevision, Exam, ExamSession
+from .models import (
+    AssessmentBlueprint,
+    AssessmentRevision,
+    Exam,
+    ExamSession,
+    ExamVisibility,
+)
 from .serializers import (
     AssessmentRevisionSerializer,
     CreateAssessmentRevisionInputSerializer,
@@ -73,6 +85,11 @@ class ExamListAPIView(APIView):
             .filter(is_active=True)
             .order_by('id')
         )
+        if not is_admin_user(request.user):
+            user_org_ids = get_user_organization_ids(request.user)
+            exams = exams.filter(
+                Q(visibility=ExamVisibility.PUBLIC) | Q(organization_id__in=user_org_ids)
+            )
 
         category = request.query_params.get('category')
         if category:
@@ -138,16 +155,18 @@ class ExamDetailAPIView(APIView):
 
     @extend_schema(operation_id='exams_detail', responses=ExamSerializer)
     def get(self, request, pk):
-        exam = get_object_or_404(
-            Exam.objects.select_related(
-                'category',
-                'market_category',
-                'education_level',
-                'exam_type',
-            ),
-            pk=pk,
-            is_active=True,
-        )
+        qs = Exam.objects.select_related(
+            'category',
+            'market_category',
+            'education_level',
+            'exam_type',
+        ).filter(is_active=True)
+        if not is_admin_user(request.user):
+            user_org_ids = get_user_organization_ids(request.user)
+            qs = qs.filter(
+                Q(visibility=ExamVisibility.PUBLIC) | Q(organization_id__in=user_org_ids)
+            )
+        exam = get_object_or_404(qs, pk=pk)
         serializer = ExamSerializer(exam)
         return Response(serializer.data)
 
@@ -195,47 +214,80 @@ class ExamLeaderboardAPIView(APIView):
 
     @extend_schema(responses=ExamLeaderboardEntrySerializer(many=True))
     def get(self, request, exam_id):
-        exam = get_object_or_404(Exam, pk=exam_id, is_active=True)
+        exam_qs = Exam.objects.filter(is_active=True)
+        if not is_admin_user(request.user):
+            user_org_ids = get_user_organization_ids(request.user)
+            exam_qs = exam_qs.filter(
+                Q(visibility=ExamVisibility.PUBLIC) | Q(organization_id__in=user_org_ids)
+            )
+        exam = get_object_or_404(exam_qs, pk=exam_id)
         limit = min(100, max(1, int(request.query_params.get('limit', 50) or 50)))
 
-        cache_key = get_leaderboard_cache_key(exam.id, limit)
-        cached = cache.get(cache_key)
-        if cached is not None:
-            return Response(cached)
-
-        best_rows = get_exam_top_leaderboard_attempts(
-            exam.id,
-            limit=limit,
-            include_anonymous=True,
+        can_view_identities = is_admin_user(request.user) or (
+            exam.organization_id is not None
+            and user_has_org_role(request.user, exam.organization_id, ORG_STAFF_ROLES)
         )
 
-        entries = []
-        for rank, attempt in enumerate(best_rows, start=1):
-            summary = attempt.score_summary
-            user = attempt.participant
-            username = (
-                user.username
-                if user is not None
-                else (
-                    f'Peserta #{attempt.participant_id}'
-                    if attempt.participant_id
-                    else f'Attempt #{attempt.id}'
+        cache_key = get_leaderboard_cache_key(exam.id, limit)
+        cached_raw = cache.get(cache_key)
+        if cached_raw is None:
+            best_rows = get_exam_top_leaderboard_attempts(
+                exam.id,
+                limit=limit,
+                include_anonymous=True,
+            )
+
+            cached_raw = []
+            for rank, attempt in enumerate(best_rows, start=1):
+                summary = attempt.score_summary
+                user = attempt.participant
+                profile = getattr(user, 'profile', None) if user is not None else None
+                allow_public = True if profile is None else bool(profile.allow_public_ranking)
+                username = (
+                    user.username
+                    if user is not None
+                    else (
+                        f'Peserta #{attempt.participant_id}'
+                        if attempt.participant_id
+                        else f'Attempt #{attempt.id}'
+                    )
                 )
+                cached_raw.append({
+                    'rank': rank,
+                    'attempt_id': attempt.id,
+                    'participant_id': attempt.participant_id,
+                    'username': username,
+                    'allow_public_ranking': allow_public,
+                    'total_score': summary.total_score,
+                    'max_score': summary.max_score,
+                    'percentage': summary.percentage,
+                    'is_passed': summary.is_passed,
+                    'finished_at': attempt.finished_at,
+                })
+            cache.set(cache_key, cached_raw, timeout=60)
+
+        viewer_id = request.user.id
+        entries = []
+        for row in cached_raw:
+            allow_public = row.get('allow_public_ranking', True)
+            should_anonymize = (
+                not can_view_identities
+                and not allow_public
+                and row['participant_id'] != viewer_id
             )
             entries.append({
-                'rank': rank,
-                'attempt_id': attempt.id,
-                'participant_id': attempt.participant_id,
-                'username': username,
-                'total_score': summary.total_score,
-                'max_score': summary.max_score,
-                'percentage': summary.percentage,
-                'is_passed': summary.is_passed,
-                'finished_at': attempt.finished_at,
+                'rank': row['rank'],
+                'attempt_id': row['attempt_id'],
+                'participant_id': None if should_anonymize else row['participant_id'],
+                'username': f"Peserta Anonim #{row['rank']}" if should_anonymize else row['username'],
+                'total_score': row['total_score'],
+                'max_score': row['max_score'],
+                'percentage': row['percentage'],
+                'is_passed': row['is_passed'],
+                'finished_at': row['finished_at'],
             })
 
         data = ExamLeaderboardEntrySerializer(entries, many=True).data
-        cache.set(cache_key, data, timeout=60)
         return Response(data)
 
 

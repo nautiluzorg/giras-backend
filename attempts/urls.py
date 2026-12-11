@@ -2,6 +2,7 @@ from django.urls import path
 
 from .views import (
     AttemptDetailAPIView,
+    AttemptHeartbeatAPIView,
     AttemptProctoringEventListCreateAPIView,
     AttemptQuestionListAPIView,
     AttemptResultAPIView,
@@ -47,6 +48,11 @@ urlpatterns = [
         '<int:attempt_id>/',
         AttemptDetailAPIView.as_view(),
         name='attempt-detail',
+    ),
+    path(
+        '<int:attempt_id>/heartbeat/',
+        AttemptHeartbeatAPIView.as_view(),
+        name='attempt-heartbeat',
     ),
     path(
         '<int:attempt_id>/proctoring-events/',

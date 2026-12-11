@@ -257,3 +257,152 @@ class PaymentWebhookEvent(models.Model):
 
     def __str__(self):
         return f'{self.provider} webhook #{self.pk} (valid={self.signature_valid})'
+
+
+class SubscriptionPlan(models.Model):
+    class BillingCycle(models.TextChoices):
+        MONTHLY = 'MONTHLY', 'Bulanan'
+        SEMESTER = 'SEMESTER', 'Per Semester (6 Bulan)'
+        ANNUAL = 'ANNUAL', 'Tahunan'
+        CUSTOM = 'CUSTOM', 'Kustom / Enterprise'
+
+    code = models.CharField(max_length=50, unique=True)
+    name = models.CharField(max_length=150)
+    description = models.TextField(blank=True, default='')
+    billing_cycle = models.CharField(
+        max_length=20,
+        choices=BillingCycle.choices,
+        default=BillingCycle.ANNUAL,
+    )
+    price_idr = models.PositiveIntegerField(default=0)
+    max_active_participants = models.PositiveIntegerField(
+        default=100,
+        help_text='Batas maksimum siswa/peserta aktif (0 = tidak dibatasi).',
+    )
+    max_staff_admins = models.PositiveIntegerField(
+        default=5,
+        help_text='Batas maksimum staf/guru/pengawas/admin aktif (0 = tidak dibatasi).',
+    )
+    max_exams = models.PositiveIntegerField(
+        default=0,
+        help_text='Batas maksimum ujian aktif organisasi (0 = tidak dibatasi).',
+    )
+    storage_quota_mb = models.PositiveIntegerField(
+        default=500,
+        help_text='Batas kapasitas media dalam MB (0 = tidak dibatasi).',
+    )
+    can_use_platform_bank = models.BooleanField(
+        default=True,
+        help_text='Mengizinkan organisasi memakai soal PLATFORM_PUBLIC secara read-only.',
+    )
+    features = models.JSONField(default=dict, blank=True)
+    is_active = models.BooleanField(default=True)
+    display_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['display_order', 'price_idr', 'id']
+        indexes = [
+            models.Index(fields=['is_active', 'display_order'], name='idx_subplan_active_order'),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.code:
+            self.code = self.code.strip().upper()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f'{self.code} - {self.name}'
+
+
+class OrganizationSubscription(models.Model):
+    class Status(models.TextChoices):
+        TRIAL = 'TRIAL', 'Masa Uji Coba (Trial)'
+        ACTIVE = 'ACTIVE', 'Aktif'
+        PAST_DUE = 'PAST_DUE', 'Menunggu Pembayaran'
+        EXPIRED = 'EXPIRED', 'Kedaluwarsa'
+        CANCELLED = 'CANCELLED', 'Dibatalkan'
+
+    organization = models.ForeignKey(
+        'organizations.Organization',
+        on_delete=models.CASCADE,
+        related_name='subscriptions',
+    )
+    plan = models.ForeignKey(
+        SubscriptionPlan,
+        on_delete=models.PROTECT,
+        related_name='subscriptions',
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.ACTIVE,
+    )
+    starts_at = models.DateTimeField(default=timezone.now)
+    ends_at = models.DateTimeField(null=True, blank=True)
+    seat_limit_override = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text='Override kuota peserta aktif (kosongkan untuk mengikuti plan).',
+    )
+    staff_limit_override = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text='Override kuota staf/admin aktif (kosongkan untuk mengikuti plan).',
+    )
+    exam_limit_override = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text='Override kuota ujian aktif (kosongkan untuk mengikuti plan).',
+    )
+    notes = models.TextField(blank=True, default='')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='created_org_subscriptions',
+        null=True,
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-starts_at', '-id']
+        indexes = [
+            models.Index(
+                fields=['organization', 'status', 'ends_at'],
+                name='idx_orgsub_org_status_ends',
+            ),
+        ]
+
+    @property
+    def effective_max_participants(self) -> int:
+        if self.seat_limit_override is not None:
+            return self.seat_limit_override
+        return self.plan.max_active_participants
+
+    @property
+    def effective_max_staff(self) -> int:
+        if self.staff_limit_override is not None:
+            return self.staff_limit_override
+        return self.plan.max_staff_admins
+
+    @property
+    def effective_max_exams(self) -> int:
+        if self.exam_limit_override is not None:
+            return self.exam_limit_override
+        return self.plan.max_exams
+
+    def is_currently_valid(self, now=None) -> bool:
+        now = now or timezone.now()
+        if self.status not in {self.Status.ACTIVE, self.Status.TRIAL}:
+            return False
+        if self.starts_at and now < self.starts_at:
+            return False
+        if self.ends_at and now > self.ends_at:
+            return False
+        return True
+
+    def __str__(self):
+        return f'{self.organization.code} -> {self.plan.code} ({self.status})'

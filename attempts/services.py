@@ -18,8 +18,11 @@ from exams.models import (
     Exam,
     ExamEnrollment,
     ExamSession,
+    ExamVisibility,
 )
 from exams.services import get_active_revision
+from organizations.models import ClassGroupMember, OrganizationMember
+from organizations.permissions import ORG_STAFF_ROLES, user_has_org_role
 
 from .models import (
     AssessmentAnalysisRun,
@@ -184,17 +187,34 @@ def start_or_resume_attempt(
     if exam.available_until and now > exam.available_until:
         raise AttemptStateError('Periode pengerjaan ujian sudah ditutup.')
 
+    # 2.5 Organization-scoped exam membership check
+    resolved_organization = exam.organization
+    if exam.visibility == ExamVisibility.ORG_ONLY and exam.organization_id and not is_admin:
+        if user is None or not OrganizationMember.objects.filter(
+            organization_id=exam.organization_id,
+            organization__is_active=True,
+            user=user,
+            is_active=True,
+        ).exists():
+            raise AttemptForbiddenError(
+                'Ujian ini khusus bagi anggota aktif organisasi penyelenggara.'
+            )
+
     # 3. Optional ExamSession & access token checks
     exam_session = None
+    resolved_class_group = None
     if session_id is not None:
         exam_session = (
             ExamSession.objects
+            .select_related('organization')
             .select_for_update()
             .filter(pk=session_id, exam=exam)
             .first()
         )
         if exam_session is None:
             raise AttemptStateError('Sesi ujian tidak ditemukan untuk ujian ini.')
+        if exam_session.organization_id:
+            resolved_organization = exam_session.organization
         if exam_session.session_status != ExamSession.SessionStatus.OPEN:
             raise AttemptStateError(
                 f'Sesi ujian berstatus {exam_session.session_status} dan tidak dapat diikuti.'
@@ -203,12 +223,55 @@ def start_or_resume_attempt(
             raise AttemptStateError('Sesi ujian belum dimulai sesuai jadwal.')
         if exam_session.ends_at and now > exam_session.ends_at:
             raise AttemptStateError('Sesi ujian sudah berakhir.')
-        if not is_admin:
+        if (
+            exam_session.starts_at
+            and exam_session.allow_late_join_minutes > 0
+            and now > exam_session.starts_at + timedelta(minutes=exam_session.allow_late_join_minutes)
+        ):
+            raise AttemptStateError(
+                f'Batas keterlambatan masuk sesi ({exam_session.allow_late_join_minutes} menit) telah terlewati.'
+            )
+
+        is_org_staff = bool(
+            user is not None
+            and resolved_organization is not None
+            and user_has_org_role(user, resolved_organization.id, ORG_STAFF_ROLES)
+        )
+        if not is_admin and not is_org_staff:
             _validate_access_token(
                 exam_session.access_token,
                 access_token,
                 context_label='sesi ujian',
             )
+            target_class_ids = set(
+                exam_session.target_class_groups.values_list('id', flat=True)
+            )
+            eligible_user_ids = set(
+                exam_session.eligible_users.values_list('id', flat=True)
+            )
+            if target_class_ids or eligible_user_ids:
+                user_id = user.id if user is not None else participant_id
+                in_eligible_users = bool(user_id and user_id in eligible_user_ids)
+                matching_cg = None
+                if user_id and target_class_ids:
+                    matching_cg = (
+                        ClassGroupMember.objects
+                        .select_related('class_group')
+                        .filter(
+                            class_group_id__in=target_class_ids,
+                            member__user_id=user_id,
+                            member__is_active=True,
+                            is_active=True,
+                        )
+                        .first()
+                    )
+                if not in_eligible_users and matching_cg is None:
+                    raise AttemptForbiddenError(
+                        'Anda tidak terdaftar sebagai peserta yang berhak mengikuti sesi ujian ini.'
+                    )
+                if matching_cg is not None:
+                    resolved_class_group = matching_cg.class_group
+
         if exam_session.max_participants > 0:
             used_slots = (
                 Attempt.objects
@@ -233,6 +296,22 @@ def start_or_resume_attempt(
             access_token,
             context_label='ujian',
         )
+
+    if resolved_class_group is None and resolved_organization is not None and participant_id is not None:
+        first_cg = (
+            ClassGroupMember.objects
+            .select_related('class_group')
+            .filter(
+                class_group__organization=resolved_organization,
+                member__user_id=participant_id,
+                member__is_active=True,
+                is_active=True,
+            )
+            .order_by('id')
+            .first()
+        )
+        if first_cg is not None:
+            resolved_class_group = first_cg.class_group
 
     # 4. Enrollment check for paid/restricted exams
     if not exam.is_free and user is not None and not is_admin:
@@ -265,7 +344,10 @@ def start_or_resume_attempt(
         exam=exam,
         assessment_revision=revision,
         exam_session=exam_session,
+        organization=resolved_organization,
+        class_group=resolved_class_group,
         participant_id=participant_id,
+        last_activity_at=now,
     )
     attempt.expires_at = attempt.started_at + timedelta(minutes=exam.duration)
     attempt.save(update_fields=['expires_at'])
@@ -449,6 +531,9 @@ def save_attempt_response(
                     existing_response.is_marked_for_review = resolved_review_flag
                     existing_response.save(update_fields=['is_marked_for_review', 'answered_at'])
                     response = existing_response
+
+            locked_attempt.last_activity_at = timezone.now()
+            locked_attempt.save(update_fields=['last_activity_at'])
 
     if expired:
         raise AttemptExpiredError('Waktu pengerjaan ujian telah habis.')

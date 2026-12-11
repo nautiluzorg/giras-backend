@@ -5,6 +5,7 @@ from ..models import (
     AssessmentCategory,
     CognitiveLevel,
     Competency,
+    ContentVisibility,
     EducationLevel,
     KnowledgeDimension,
     LearningIndicator,
@@ -88,6 +89,8 @@ def create_manual_question(
     payload: dict,
     *,
     author=None,
+    organization=None,
+    visibility: str | None = None,
 ) -> QuestionVersion:
     """Create a new Question and its initial DRAFT QuestionVersion v1."""
     try:
@@ -105,6 +108,10 @@ def create_manual_question(
             raise QuestionAuthoringError(
                 f'question_bank_id ({question_bank_id}) tidak ditemukan.'
             )
+        if organization is not None and question_bank.organization_id != organization.id:
+            raise QuestionAuthoringError(
+                'question_bank_id harus berasal dari bank soal milik organisasi ini.'
+            )
 
     raw_code = (payload.get('code') or '').strip().upper()
     if raw_code and Question.objects.filter(code=raw_code).exists():
@@ -112,10 +119,37 @@ def create_manual_question(
 
     estimated_time_seconds = payload.get('estimated_time_seconds')
     valid_until = payload.get('valid_until')
+    resolved_visibility = visibility or (
+        ContentVisibility.ORG_PRIVATE
+        if organization is not None
+        else ContentVisibility.PLATFORM_PUBLIC
+    )
+
+    stimulus_id = payload.get('stimulus_id')
+    stimulus = None
+    if stimulus_id is not None:
+        stimulus = QuestionStimulus.objects.filter(pk=stimulus_id).first()
+        if stimulus is None:
+            raise QuestionAuthoringError(f'stimulus_id ({stimulus_id}) tidak ditemukan.')
+        if (
+            organization is not None
+            and stimulus.organization_id not in {organization.id, None}
+        ):
+            raise QuestionAuthoringError(
+                'stimulus_id tidak dapat digunakan lintas organisasi.'
+            )
+        if (
+            organization is not None
+            and stimulus.organization_id is None
+            and stimulus.visibility != ContentVisibility.PLATFORM_PUBLIC
+        ):
+            raise QuestionAuthoringError('stimulus_id tidak tersedia untuk organisasi ini.')
 
     question = Question.objects.create(
         exam=None,
         code=raw_code,
+        organization=organization,
+        visibility=resolved_visibility,
         question_text=normalized['question_text'],
         order=1,
         question_type=normalized['question_type'],
@@ -137,13 +171,6 @@ def create_manual_question(
             question=question,
             defaults={'added_by': author},
         )
-
-    stimulus_id = payload.get('stimulus_id')
-    stimulus = None
-    if stimulus_id is not None:
-        stimulus = QuestionStimulus.objects.filter(pk=stimulus_id).first()
-        if stimulus is None:
-            raise QuestionAuthoringError(f'stimulus_id ({stimulus_id}) tidak ditemukan.')
 
     version = QuestionVersion.objects.create(
         question=question,

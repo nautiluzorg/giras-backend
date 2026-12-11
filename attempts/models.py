@@ -34,6 +34,22 @@ class Attempt(models.Model):
         blank=True,
     )
 
+    organization = models.ForeignKey(
+        'organizations.Organization',
+        on_delete=models.SET_NULL,
+        related_name='attempts',
+        null=True,
+        blank=True,
+    )
+
+    class_group = models.ForeignKey(
+        'organizations.ClassGroup',
+        on_delete=models.SET_NULL,
+        related_name='attempts',
+        null=True,
+        blank=True,
+    )
+
     participant = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -62,6 +78,12 @@ class Attempt(models.Model):
         blank=True,
     )
 
+    last_activity_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    extra_time_minutes = models.PositiveIntegerField(default=0)
     violation_count = models.PositiveIntegerField(default=0)
     active_session_id = models.CharField(max_length=80, blank=True)
 
@@ -78,6 +100,14 @@ class Attempt(models.Model):
             models.Index(
                 fields=['participant', '-started_at'],
                 name='idx_attempt_part_started',
+            ),
+            models.Index(
+                fields=['organization', 'exam_session', 'status'],
+                name='idx_attempt_org_sess_status',
+            ),
+            models.Index(
+                fields=['class_group', 'status'],
+                name='idx_attempt_class_status',
             ),
         ]
 

@@ -5,7 +5,11 @@ from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
 
-from questions.models import Question, QuestionVersion
+from questions.models import ContentVisibility, Question, QuestionVersion
+from questions.services.tenant import (
+    filter_accessible_question_versions,
+    organization_can_use_platform_bank,
+)
 
 from .models import (
     AssessmentBlueprint,
@@ -83,6 +87,32 @@ def get_active_revision(exam: Exam) -> AssessmentRevision | None:
         .filter(exam=exam, status=AssessmentRevision.Status.LEGACY_IMPORTED)
         .order_by('-revision_number')
         .first()
+    )
+
+
+def _validate_question_version_tenant_access(version: QuestionVersion, exam: Exam):
+    q_org_id = version.question.organization_id
+    q_vis = version.question.visibility
+    if exam.organization_id is None:
+        if q_org_id is not None:
+            raise AssessmentPublishError(
+                f'QuestionVersion #{version.pk} milik organisasi privat dan tidak dapat '
+                'dimasukkan ke ujian publik platform.'
+            )
+        return
+
+    if q_org_id == exam.organization_id:
+        return
+
+    if (
+        q_org_id is None
+        and q_vis == ContentVisibility.PLATFORM_PUBLIC
+        and organization_can_use_platform_bank(exam.organization)
+    ):
+        return
+
+    raise AssessmentPublishError(
+        f'QuestionVersion #{version.pk} tidak dapat diakses oleh organisasi pemilik ujian ini.'
     )
 
 
@@ -305,7 +335,9 @@ def publish_assessment_revision(
     retire_previous: bool = True,
 ) -> AssessmentRevision:
     """Freeze approved QuestionVersions (with optional sections & stimuli) and publish."""
-    locked_exam = Exam.objects.select_for_update().get(pk=revision.exam_id)
+    locked_exam = Exam.objects.select_related('organization').select_for_update().get(
+        pk=revision.exam_id
+    )
     locked_revision = (
         AssessmentRevision.objects
         .select_for_update()
@@ -329,6 +361,7 @@ def publish_assessment_revision(
         parsed_specs = _parse_item_specs(item_specs)
         for order, spec in enumerate(parsed_specs, start=1):
             version = spec['version']
+            _validate_question_version_tenant_access(version, locked_exam)
             options = _validate_question_version_for_publish(version)
             section = None
             if spec['section_code']:
@@ -372,7 +405,7 @@ def publish_assessment_revision(
     else:
         existing_items = list(
             locked_revision.items
-            .select_related('question_version')
+            .select_related('question_version', 'question_version__question')
             .prefetch_related('options', 'question_version__options')
             .order_by('question_order')
         )
@@ -382,6 +415,7 @@ def publish_assessment_revision(
             )
 
         for item in existing_items:
+            _validate_question_version_tenant_access(item.question_version, locked_exam)
             _validate_question_version_for_publish(item.question_version)
             if item.question_type_snapshot in OBJECTIVE_TYPES and item.options.count() < 2:
                 raise AssessmentPublishError(
@@ -454,10 +488,18 @@ def create_draft_revision_from_blueprint(
             QuestionVersion.objects
             .filter(workflow_status=QuestionVersion.WorkflowStatus.PUBLISHED)
             .exclude(question_id__in=used_question_ids)
-            .select_related('stimulus')
+            .select_related('question', 'stimulus')
             .prefetch_related('options')
             .order_by('question_id', '-version_number')
         )
+        if exam.organization_id is not None:
+            qs = filter_accessible_question_versions(
+                qs,
+                exam.organization,
+                include_platform=True,
+            )
+        else:
+            qs = qs.filter(question__organization__isnull=True)
         if rule.subject_id:
             qs = qs.filter(subject_id=rule.subject_id)
         if rule.topic_id:

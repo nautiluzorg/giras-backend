@@ -27,6 +27,7 @@ urlpatterns = [
     path('api/auth/token/refresh/', ThrottledTokenRefreshView.as_view(), name='token-refresh'),
     path('api/admin/audit-logs/', AdminAuditLogListAPIView.as_view(), name='admin-audit-log-list'),
     path('api/auth/', include('accounts.urls')),
+    path('api/organizations/', include('organizations.urls')),
     path('api/billing/', include('billing.urls')),
     path('api/exams/', include('exams.urls')),
     path('api/attempts/', include('attempts.urls')),

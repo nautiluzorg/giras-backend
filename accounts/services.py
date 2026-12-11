@@ -271,6 +271,10 @@ def confirm_password_reset(*, uid: str, token: str, new_password: str):
 
     user.set_password(new_password)
     user.save(update_fields=['password'])
+    profile = get_or_create_profile(user)
+    if profile.must_change_password:
+        profile.must_change_password = False
+        profile.save(update_fields=['must_change_password', 'updated_at'])
     return user
 
 
@@ -286,6 +290,10 @@ def change_user_password(*, user, old_password: str, new_password: str):
 
     user.set_password(new_password)
     user.save(update_fields=['password'])
+    profile = get_or_create_profile(user)
+    if profile.must_change_password:
+        profile.must_change_password = False
+        profile.save(update_fields=['must_change_password', 'updated_at'])
     return user
 
 

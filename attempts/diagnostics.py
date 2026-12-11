@@ -146,16 +146,12 @@ def build_attempt_diagnostics(
     return _aggregate_item_pairs(pairs)
 
 
-def build_participant_diagnostics(user_id: int) -> dict:
-    """Compute cumulative subject/topic/competency diagnostics across completed attempts."""
-    completed_attempts = list(
-        Attempt.objects.filter(
-            participant_id=user_id,
-            status__in=[Attempt.Status.SUBMITTED, Attempt.Status.EXPIRED],
-            assessment_revision__isnull=False,
-        ).only('id', 'assessment_revision_id')
-    )
-    if not completed_attempts:
+def build_diagnostics_for_attempts(completed_attempts: list[Attempt]) -> dict:
+    """Compute cumulative subject/topic/competency diagnostics for a list of completed attempts."""
+    valid_attempts = [
+        att for att in completed_attempts if att.assessment_revision_id is not None
+    ]
+    if not valid_attempts:
         return {
             'subject_diagnostics': [],
             'topic_diagnostics': [],
@@ -163,8 +159,8 @@ def build_participant_diagnostics(user_id: int) -> dict:
             'weakest_topics': [],
         }
 
-    attempt_ids = [att.id for att in completed_attempts]
-    revision_ids = list({att.assessment_revision_id for att in completed_attempts})
+    attempt_ids = [att.id for att in valid_attempts]
+    revision_ids = list({att.assessment_revision_id for att in valid_attempts})
 
     items_by_revision: dict[int, list[AssessmentItemSnapshot]] = defaultdict(list)
     for item in (
@@ -187,10 +183,22 @@ def build_participant_diagnostics(user_id: int) -> dict:
     }
 
     pairs = []
-    for att in completed_attempts:
+    for att in valid_attempts:
         for item in items_by_revision.get(att.assessment_revision_id, []):
             pairs.append((item, responses_by_key.get((att.id, item.id))))
 
     diagnostics = _aggregate_item_pairs(pairs)
     diagnostics['weakest_topics'] = diagnostics['topic_diagnostics'][:3]
     return diagnostics
+
+
+def build_participant_diagnostics(user_id: int) -> dict:
+    """Compute cumulative subject/topic/competency diagnostics across completed attempts."""
+    completed_attempts = list(
+        Attempt.objects.filter(
+            participant_id=user_id,
+            status__in=[Attempt.Status.SUBMITTED, Attempt.Status.EXPIRED],
+            assessment_revision__isnull=False,
+        ).only('id', 'assessment_revision_id')
+    )
+    return build_diagnostics_for_attempts(completed_attempts)

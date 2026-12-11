@@ -338,12 +338,30 @@ class Tag(models.Model):
         return self.name
 
 
+class ContentVisibility(models.TextChoices):
+    PLATFORM_PUBLIC = 'PLATFORM_PUBLIC', 'Publik Platform (Global)'
+    ORG_PRIVATE = 'ORG_PRIVATE', 'Privat Organisasi'
+    ORG_SHARED = 'ORG_SHARED', 'Dibagikan Organisasi'
+
+
 class QuestionStimulus(models.Model):
     """Shared reading passage, case study, table, or media attached to one or more questions."""
 
     title = models.CharField(max_length=250)
     content = models.TextField(blank=True)
     media_url = models.CharField(max_length=500, blank=True)
+    organization = models.ForeignKey(
+        'organizations.Organization',
+        on_delete=models.SET_NULL,
+        related_name='question_stimuli',
+        null=True,
+        blank=True,
+    )
+    visibility = models.CharField(
+        max_length=20,
+        choices=ContentVisibility.choices,
+        default=ContentVisibility.PLATFORM_PUBLIC,
+    )
     source = models.ForeignKey(
         QuestionSource,
         on_delete=models.SET_NULL,
@@ -363,6 +381,9 @@ class QuestionStimulus(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['organization', 'visibility'], name='idx_stimulus_org_vis'),
+        ]
 
     def __str__(self):
         return self.title
@@ -372,6 +393,18 @@ class QuestionBank(models.Model):
     code = models.CharField(max_length=50, unique=True)
     name = models.CharField(max_length=200)
     description = models.TextField(blank=True)
+    organization = models.ForeignKey(
+        'organizations.Organization',
+        on_delete=models.SET_NULL,
+        related_name='question_banks',
+        null=True,
+        blank=True,
+    )
+    visibility = models.CharField(
+        max_length=20,
+        choices=ContentVisibility.choices,
+        default=ContentVisibility.PLATFORM_PUBLIC,
+    )
     categories = models.ManyToManyField(
         AssessmentCategory,
         blank=True,
@@ -390,6 +423,12 @@ class QuestionBank(models.Model):
 
     class Meta:
         ordering = ['name']
+        indexes = [
+            models.Index(
+                fields=['organization', 'visibility', 'is_active'],
+                name='idx_qbank_org_vis_active',
+            ),
+        ]
 
     def __str__(self):
         return self.name
@@ -421,6 +460,18 @@ class Question(models.Model):
         blank=True,
     )
     code = models.CharField(max_length=64, unique=True, blank=True, default='')
+    organization = models.ForeignKey(
+        'organizations.Organization',
+        on_delete=models.SET_NULL,
+        related_name='questions',
+        null=True,
+        blank=True,
+    )
+    visibility = models.CharField(
+        max_length=20,
+        choices=ContentVisibility.choices,
+        default=ContentVisibility.PLATFORM_PUBLIC,
+    )
     question_text = models.TextField()
     order = models.PositiveIntegerField()
     is_active = models.BooleanField(default=True)
@@ -532,6 +583,12 @@ class Question(models.Model):
             models.UniqueConstraint(
                 fields=['exam', 'order'],
                 name='uniq_question_order_per_exam',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=['organization', 'visibility', 'is_active'],
+                name='idx_question_org_vis_active',
             ),
         ]
         ordering = ['exam_id', 'order']

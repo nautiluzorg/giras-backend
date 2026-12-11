@@ -73,6 +73,7 @@ INSTALLED_APPS = [
     'drf_spectacular',
     #Local apps
     'accounts',
+    'organizations',
     'billing',
     'exams',
     'attempts',

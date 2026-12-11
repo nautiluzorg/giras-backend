@@ -1,6 +1,13 @@
 from django.contrib import admin
 
-from .models import Order, PaymentWebhookEvent, TryoutPackage, Voucher
+from .models import (
+    Order,
+    OrganizationSubscription,
+    PaymentWebhookEvent,
+    SubscriptionPlan,
+    TryoutPackage,
+    Voucher,
+)
 
 
 @admin.register(TryoutPackage)
@@ -70,3 +77,35 @@ class PaymentWebhookEventAdmin(admin.ModelAdmin):
     list_display = ('id', 'provider', 'event_id', 'order', 'signature_valid', 'processed', 'received_at')
     list_filter = ('provider', 'signature_valid', 'processed')
     readonly_fields = ('provider', 'event_id', 'order', 'payload', 'signature_valid', 'processed', 'received_at')
+
+
+@admin.register(SubscriptionPlan)
+class SubscriptionPlanAdmin(admin.ModelAdmin):
+    list_display = (
+        'code',
+        'name',
+        'billing_cycle',
+        'price_idr',
+        'max_active_participants',
+        'max_staff_admins',
+        'max_exams',
+        'can_use_platform_bank',
+        'is_active',
+    )
+    list_filter = ('billing_cycle', 'can_use_platform_bank', 'is_active')
+    search_fields = ('code', 'name')
+
+
+@admin.register(OrganizationSubscription)
+class OrganizationSubscriptionAdmin(admin.ModelAdmin):
+    list_display = (
+        'organization',
+        'plan',
+        'status',
+        'starts_at',
+        'ends_at',
+        'seat_limit_override',
+        'created_at',
+    )
+    list_filter = ('status', 'plan')
+    search_fields = ('organization__code', 'organization__name', 'plan__code')

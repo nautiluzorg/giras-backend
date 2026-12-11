@@ -30,9 +30,26 @@ DEFAULT_DISCLAIMERS = {
 }
 
 
+class ExamVisibility(models.TextChoices):
+    PUBLIC = 'PUBLIC', 'Publik (B2C / Umum)'
+    ORG_ONLY = 'ORG_ONLY', 'Khusus Organisasi / Institusi'
+
+
 class Exam(models.Model):
     title = models.CharField(max_length=200)
     description = models.TextField(blank=True)
+    organization = models.ForeignKey(
+        'organizations.Organization',
+        on_delete=models.SET_NULL,
+        related_name='exams',
+        null=True,
+        blank=True,
+    )
+    visibility = models.CharField(
+        max_length=20,
+        choices=ExamVisibility.choices,
+        default=ExamVisibility.PUBLIC,
+    )
     category = models.ForeignKey(
         'questions.AssessmentCategory',
         on_delete=models.SET_NULL,
@@ -109,6 +126,14 @@ class Exam(models.Model):
         help_text='Catatan batasan/disclaimer khusus (kosongkan untuk memakai disclaimer standar).',
     )
 
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=['organization', 'visibility', 'is_active'],
+                name='idx_exam_org_vis_active',
+            ),
+        ]
+
     def get_effective_disclaimer(self) -> str:
         custom = (self.disclaimer_text or '').strip()
         if custom:
@@ -128,13 +153,30 @@ class ExamSession(models.Model):
         CLOSED = 'CLOSED', 'Closed'
         CANCELLED = 'CANCELLED', 'Cancelled'
 
+    class SessionType(models.TextChoices):
+        REGULAR = 'REGULAR', 'Sesi Reguler'
+        MAKEUP = 'MAKEUP', 'Ujian Susulan'
+        REMEDIAL = 'REMEDIAL', 'Ujian Remedial'
+
     exam = models.ForeignKey(
         Exam,
         on_delete=models.CASCADE,
         related_name='sessions',
     )
+    organization = models.ForeignKey(
+        'organizations.Organization',
+        on_delete=models.SET_NULL,
+        related_name='exam_sessions',
+        null=True,
+        blank=True,
+    )
     title = models.CharField(max_length=200)
     code = models.CharField(max_length=50, unique=True)
+    session_type = models.CharField(
+        max_length=20,
+        choices=SessionType.choices,
+        default=SessionType.REGULAR,
+    )
     access_token = models.CharField(
         max_length=32,
         blank=True,
@@ -143,9 +185,23 @@ class ExamSession(models.Model):
     )
     starts_at = models.DateTimeField(null=True, blank=True)
     ends_at = models.DateTimeField(null=True, blank=True)
+    allow_late_join_minutes = models.PositiveIntegerField(
+        default=0,
+        help_text='Batas keterlambatan masuk setelah starts_at dalam menit (0 = tidak dibatasi).',
+    )
     max_participants = models.PositiveIntegerField(
         default=0,
         help_text='0 berarti kapasitas peserta sesi tidak dibatasi.',
+    )
+    target_class_groups = models.ManyToManyField(
+        'organizations.ClassGroup',
+        related_name='exam_sessions',
+        blank=True,
+    )
+    eligible_users = models.ManyToManyField(
+        settings.AUTH_USER_MODEL,
+        related_name='eligible_exam_sessions',
+        blank=True,
     )
     session_status = models.CharField(
         max_length=20,
@@ -218,6 +274,13 @@ class ExamEnrollment(models.Model):
 class AssessmentBlueprint(models.Model):
     code = models.CharField(max_length=50, unique=True)
     name = models.CharField(max_length=200)
+    organization = models.ForeignKey(
+        'organizations.Organization',
+        on_delete=models.SET_NULL,
+        related_name='assessment_blueprints',
+        null=True,
+        blank=True,
+    )
     version_label = models.CharField(
         max_length=50,
         blank=True,

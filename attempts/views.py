@@ -28,6 +28,7 @@ from .dashboard_service import build_participant_dashboard_summary
 from .diagnostics import build_attempt_diagnostics
 from .export_service import build_exam_scores_csv
 from .models import AssessmentAnalysisRun, Attempt, AttemptResponse, AttemptScore
+from .proctor_service import record_attempt_heartbeat
 from .proctoring_service import (
     build_exam_proctoring_summary,
     extract_client_ip,
@@ -214,6 +215,19 @@ class AttemptDetailAPIView(APIView):
         attempt = sync_attempt_expiration(attempt)
         serializer = AttemptSerializer(attempt)
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class AttemptHeartbeatAPIView(APIView):
+    permission_classes = [IsParticipantOrAdmin]
+
+    @extend_schema(request=None, responses={200: AttemptSerializer})
+    def post(self, request, attempt_id):
+        attempt, forbidden = _get_authorized_attempt(request, attempt_id)
+        if forbidden is not None:
+            return forbidden
+
+        updated = record_attempt_heartbeat(attempt)
+        return Response(AttemptSerializer(updated).data, status=status.HTTP_200_OK)
 
 
 class AttemptQuestionListAPIView(APIView):

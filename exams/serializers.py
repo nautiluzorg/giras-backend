@@ -1,6 +1,11 @@
+from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
+from organizations.models import ClassGroup
+
 from .models import AssessmentRevision, AssessmentSectionSnapshot, Exam, ExamSession
+
+User = get_user_model()
 
 
 class ExamSerializer(serializers.ModelSerializer):
@@ -58,6 +63,8 @@ class ExamSerializer(serializers.ModelSerializer):
             'id',
             'title',
             'description',
+            'organization',
+            'visibility',
             'category',
             'category_code',
             'category_name',
@@ -191,26 +198,55 @@ class ExamSessionSerializer(serializers.ModelSerializer):
         source='get_session_status_display',
         read_only=True,
     )
+    session_type_label = serializers.CharField(
+        source='get_session_type_display',
+        read_only=True,
+    )
+    target_class_groups = serializers.PrimaryKeyRelatedField(
+        many=True,
+        queryset=ClassGroup.objects.all(),
+        required=False,
+    )
+    eligible_users = serializers.PrimaryKeyRelatedField(
+        many=True,
+        queryset=User.objects.all(),
+        required=False,
+    )
 
     class Meta:
         model = ExamSession
         fields = [
             'id',
             'exam',
+            'organization',
             'title',
             'code',
+            'session_type',
+            'session_type_label',
             'access_token',
             'requires_token',
             'starts_at',
             'ends_at',
+            'allow_late_join_minutes',
             'max_participants',
+            'target_class_groups',
+            'eligible_users',
             'session_status',
             'session_status_label',
             'created_by',
             'created_at',
             'updated_at',
         ]
-        read_only_fields = ['id', 'exam', 'created_by', 'created_at', 'updated_at']
+        read_only_fields = [
+            'id',
+            'exam',
+            'organization',
+            'session_type_label',
+            'session_status_label',
+            'created_by',
+            'created_at',
+            'updated_at',
+        ]
 
     def get_requires_token(self, obj: ExamSession) -> bool:
         return bool((obj.access_token or '').strip())

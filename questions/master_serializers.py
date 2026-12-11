@@ -137,13 +137,22 @@ class QuestionStimulusMasterSerializer(serializers.ModelSerializer):
             'title',
             'content',
             'media_url',
+            'organization',
+            'visibility',
             'source',
             'source_name',
             'created_by',
             'created_at',
             'updated_at',
         ]
-        read_only_fields = ['id', 'source_name', 'created_by', 'created_at', 'updated_at']
+        read_only_fields = [
+            'id',
+            'organization',
+            'source_name',
+            'created_by',
+            'created_at',
+            'updated_at',
+        ]
 
 
 class QuestionBankMasterSerializer(serializers.ModelSerializer):
@@ -156,6 +165,8 @@ class QuestionBankMasterSerializer(serializers.ModelSerializer):
             'code',
             'name',
             'description',
+            'organization',
+            'visibility',
             'categories',
             'owner',
             'owner_username',
@@ -163,4 +174,10 @@ class QuestionBankMasterSerializer(serializers.ModelSerializer):
             'created_at',
             'updated_at',
         ]
-        read_only_fields = ['id', 'owner_username', 'created_at', 'updated_at']
+        read_only_fields = [
+            'id',
+            'organization',
+            'owner_username',
+            'created_at',
+            'updated_at',
+        ]
