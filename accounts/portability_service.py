@@ -73,6 +73,8 @@ def build_personal_data_export(user, *, ip_address: str | None = None) -> dict:
         },
         'profile': (
             {
+                'full_name': profile.full_name,
+                'avatar_url': profile.avatar_url or None,
                 'phone_number': profile.phone_number,
                 'target_assessment': profile.target_assessment,
                 'education_level': profile.education_level.code if profile.education_level_id else None,

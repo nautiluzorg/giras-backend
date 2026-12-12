@@ -2,6 +2,7 @@ from django.db.models import Q
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -20,10 +21,12 @@ from config.throttles import (
     RegistrationRateThrottle,
 )
 
+from .avatar_service import remove_participant_avatar, upload_participant_avatar
 from .models import AuditLog
 from .portability_service import build_personal_data_export
 from .serializers import (
     AuditLogSerializer,
+    AvatarUploadInputSerializer,
     ChangePasswordInputSerializer,
     DeactivateAccountInputSerializer,
     LogoutInputSerializer,
@@ -82,7 +85,7 @@ class MyProfileAPIView(APIView):
 
     @extend_schema(responses=UserProfileResponseSerializer)
     def get(self, request):
-        return Response(UserProfileResponseSerializer.from_user(request.user))
+        return Response(UserProfileResponseSerializer.from_user(request.user, request=request))
 
     @extend_schema(
         request=UpdateMyProfileInputSerializer,
@@ -97,7 +100,42 @@ class MyProfileAPIView(APIView):
         except AccountError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
-        return Response(UserProfileResponseSerializer.from_user(request.user))
+        return Response(UserProfileResponseSerializer.from_user(request.user, request=request))
+
+
+class MyAvatarAPIView(APIView):
+    """Upload or remove the authenticated participant's profile photo (auto 400x400 WebP)."""
+
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    @extend_schema(
+        operation_id='auth_me_avatar_upload',
+        request=AvatarUploadInputSerializer,
+        responses=UserProfileResponseSerializer,
+    )
+    def post(self, request):
+        uploaded_file = request.FILES.get('file') or request.FILES.get('avatar')
+        upload_participant_avatar(
+            user=request.user,
+            uploaded_file=uploaded_file,
+            request=request,
+        )
+        return Response(
+            UserProfileResponseSerializer.from_user(request.user, request=request),
+            status=status.HTTP_200_OK,
+        )
+
+    @extend_schema(
+        operation_id='auth_me_avatar_delete',
+        responses=UserProfileResponseSerializer,
+    )
+    def delete(self, request):
+        remove_participant_avatar(user=request.user)
+        return Response(
+            UserProfileResponseSerializer.from_user(request.user, request=request),
+            status=status.HTTP_200_OK,
+        )
 
 
 class VerifyEmailAPIView(APIView):

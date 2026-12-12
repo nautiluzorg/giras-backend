@@ -23,6 +23,7 @@ class FlexibleTokenObtainPairSerializer(TokenObtainPairSerializer):
 
 
 class ParticipantProfileSerializer(serializers.ModelSerializer):
+    avatar_url = serializers.SerializerMethodField()
     education_level_code = serializers.CharField(
         source='education_level.code',
         read_only=True,
@@ -48,6 +49,7 @@ class ParticipantProfileSerializer(serializers.ModelSerializer):
         model = ParticipantProfile
         fields = [
             'full_name',
+            'avatar_url',
             'phone_number',
             'target_assessment',
             'education_level',
@@ -67,6 +69,7 @@ class ParticipantProfileSerializer(serializers.ModelSerializer):
             'privacy_policy_version',
         ]
         read_only_fields = [
+            'avatar_url',
             'education_level',
             'target_exam_category',
             'email_verified',
@@ -75,6 +78,19 @@ class ParticipantProfileSerializer(serializers.ModelSerializer):
             'privacy_consent_accepted_at',
             'privacy_policy_version',
         ]
+
+    def get_avatar_url(self, obj: ParticipantProfile) -> str:
+        url = (obj.avatar_url or '').strip()
+        if not url:
+            return ''
+        request = self.context.get('request')
+        if request is not None and url.startswith('/'):
+            return request.build_absolute_uri(url)
+        return url
+
+
+class AvatarUploadInputSerializer(serializers.Serializer):
+    file = serializers.FileField()
 
 
 class UserProfileResponseSerializer(serializers.Serializer):
@@ -86,7 +102,7 @@ class UserProfileResponseSerializer(serializers.Serializer):
     profile = ParticipantProfileSerializer()
 
     @classmethod
-    def from_user(cls, user) -> dict:
+    def from_user(cls, user, *, request=None) -> dict:
         profile = get_or_create_profile(user)
         return {
             'id': user.id,
@@ -94,7 +110,10 @@ class UserProfileResponseSerializer(serializers.Serializer):
             'email': user.email,
             'is_superuser': user.is_superuser,
             'roles': get_user_roles(user),
-            'profile': ParticipantProfileSerializer(profile).data,
+            'profile': ParticipantProfileSerializer(
+                profile,
+                context={'request': request},
+            ).data,
         }
 
 

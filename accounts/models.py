@@ -18,6 +18,8 @@ class ParticipantProfile(models.Model):
         related_name='profile',
     )
     full_name = models.CharField(max_length=150, blank=True)
+    avatar_url = models.CharField(max_length=500, blank=True, default='')
+    avatar_storage_path = models.CharField(max_length=500, blank=True, default='')
     phone_number = models.CharField(max_length=30, blank=True)
     target_assessment = models.CharField(
         max_length=50,

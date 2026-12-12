@@ -307,7 +307,10 @@ def deactivate_own_account(*, user, password: str):
         raise AccountError('Password konfirmasi tidak sesuai.')
 
     profile = get_or_create_profile(user)
+    old_avatar_path = profile.avatar_storage_path
     profile.full_name = ''
+    profile.avatar_url = ''
+    profile.avatar_storage_path = ''
     profile.phone_number = ''
     profile.province = ''
     profile.city = ''
@@ -316,6 +319,8 @@ def deactivate_own_account(*, user, password: str):
     profile.save(
         update_fields=[
             'full_name',
+            'avatar_url',
+            'avatar_storage_path',
             'phone_number',
             'province',
             'city',
@@ -324,6 +329,10 @@ def deactivate_own_account(*, user, password: str):
             'updated_at',
         ]
     )
+    if old_avatar_path:
+        from .avatar_service import delete_avatar_storage_file
+
+        transaction.on_commit(lambda: delete_avatar_storage_file(old_avatar_path))
 
     user.email = f'deleted_{user.pk}_{secrets.token_hex(4)}@deleted.local'
     user.first_name = ''
