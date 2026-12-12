@@ -1,6 +1,8 @@
 from django.urls import path
 
 from .views import (
+    AttemptAdvanceSectionAPIView,
+    AttemptAssetPlayAPIView,
     AttemptDetailAPIView,
     AttemptHeartbeatAPIView,
     AttemptProctoringEventListCreateAPIView,
@@ -9,6 +11,7 @@ from .views import (
     CreateCTTAnalysisRunAPIView,
     CTTAnalysisRunDetailAPIView,
     ExamProctoringSummaryAPIView,
+    ExamScoreDistributionAPIView,
     ExamScoresExportCSVAPIView,
     GradeAttemptResponseAPIView,
     MyAttemptHistoryAPIView,
@@ -45,6 +48,11 @@ urlpatterns = [
         name='exam-proctoring-summary',
     ),
     path(
+        'exams/<int:exam_id>/score-distribution/',
+        ExamScoreDistributionAPIView.as_view(),
+        name='exam-score-distribution',
+    ),
+    path(
         '<int:attempt_id>/',
         AttemptDetailAPIView.as_view(),
         name='attempt-detail',
@@ -63,6 +71,16 @@ urlpatterns = [
         '<int:attempt_id>/questions/',
         AttemptQuestionListAPIView.as_view(),
         name='attempt-questions',
+    ),
+    path(
+        '<int:attempt_id>/assets/<int:asset_id>/play/',
+        AttemptAssetPlayAPIView.as_view(),
+        name='attempt-asset-play',
+    ),
+    path(
+        '<int:attempt_id>/sections/<int:section_id>/advance/',
+        AttemptAdvanceSectionAPIView.as_view(),
+        name='attempt-advance-section',
     ),
     path(
         '<int:attempt_id>/responses/',

@@ -82,6 +82,40 @@ class AuditLog(models.Model):
         SUBSCRIPTION_PLAN_UPDATED = 'SUBSCRIPTION_PLAN_UPDATED', 'Subscription Plan Updated'
         ORG_SUBSCRIPTION_CREATED = 'ORG_SUBSCRIPTION_CREATED', 'Organization Subscription Created'
         ORG_SUBSCRIPTION_UPDATED = 'ORG_SUBSCRIPTION_UPDATED', 'Organization Subscription Updated'
+        REQUISITION_CREATED = 'REQUISITION_CREATED', 'Job Requisition Created'
+        REQUISITION_UPDATED = 'REQUISITION_UPDATED', 'Job Requisition Updated'
+        CANDIDATE_CREATED = 'CANDIDATE_CREATED', 'Candidate Application Created'
+        CANDIDATE_STAGE_UPDATED = 'CANDIDATE_STAGE_UPDATED', 'Candidate Stage/Status Updated'
+        CANDIDATES_IMPORTED = 'CANDIDATES_IMPORTED', 'Candidates Imported (CSV)'
+        INVITATION_CREATED = 'INVITATION_CREATED', 'Assessment Invitation Created'
+        INVITATION_REVOKED = 'INVITATION_REVOKED', 'Assessment Invitation Revoked'
+        INVITATION_STARTED = 'INVITATION_STARTED', 'Assessment Invitation Started'
+        COMPETENCY_TARGET_UPDATED = (
+            'COMPETENCY_TARGET_UPDATED',
+            'Requisition Competency Target Updated',
+        )
+        TRAINING_PROGRAM_CREATED = 'TRAINING_PROGRAM_CREATED', 'Training Program Created'
+        TRAINING_PROGRAM_UPDATED = 'TRAINING_PROGRAM_UPDATED', 'Training Program Updated'
+        TRAINING_ENROLLMENT_CREATED = 'TRAINING_ENROLLMENT_CREATED', 'Training Enrollment Created'
+        TRAINING_ENROLLMENT_UPDATED = 'TRAINING_ENROLLMENT_UPDATED', 'Training Enrollment Updated'
+        CERTIFICATE_ISSUED = 'CERTIFICATE_ISSUED', 'Internal Certificate Issued'
+        CERTIFICATE_REVOKED = 'CERTIFICATE_REVOKED', 'Internal Certificate Revoked'
+        B2C_PLAN_CREATED = 'B2C_PLAN_CREATED', 'B2C Subscription Plan Created'
+        B2C_PLAN_UPDATED = 'B2C_PLAN_UPDATED', 'B2C Subscription Plan Updated'
+        USER_SUBSCRIPTION_ACTIVATED = (
+            'USER_SUBSCRIPTION_ACTIVATED',
+            'B2C User Subscription Activated',
+        )
+        USER_SUBSCRIPTION_CANCELLED = (
+            'USER_SUBSCRIPTION_CANCELLED',
+            'B2C User Subscription Cancelled',
+        )
+        PERSONAL_DATA_EXPORTED = 'PERSONAL_DATA_EXPORTED', 'Personal Data Exported (UU PDP)'
+        ORG_API_KEY_CREATED = 'ORG_API_KEY_CREATED', 'Organization API Key Created'
+        ORG_API_KEY_REVOKED = 'ORG_API_KEY_REVOKED', 'Organization API Key Revoked'
+        ORG_WEBHOOK_CREATED = 'ORG_WEBHOOK_CREATED', 'Organization Webhook Created'
+        ORG_WEBHOOK_UPDATED = 'ORG_WEBHOOK_UPDATED', 'Organization Webhook Updated'
+        ORG_WEBHOOK_DELETED = 'ORG_WEBHOOK_DELETED', 'Organization Webhook Deleted'
 
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,

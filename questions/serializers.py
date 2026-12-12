@@ -3,6 +3,7 @@ from rest_framework import serializers
 
 from exams.models import AssessmentItemSnapshot, AssessmentOptionSnapshot
 
+from .asset_views import QuestionAssetSerializer
 from .issue_serializers import ActiveRevisionUsageSerializer
 from .models import (
     AIGenerationCandidate,
@@ -160,16 +161,28 @@ class AIGenerationRunSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class QuestionVersionOptionDimensionWeightSerializer(serializers.Serializer):
+    dimension_id = serializers.IntegerField(read_only=True)
+    dimension_code = serializers.CharField(source='dimension.code', read_only=True)
+    dimension_name = serializers.CharField(source='dimension.name', read_only=True)
+    framework_code = serializers.CharField(source='dimension.framework_code', read_only=True)
+    weight = serializers.DecimalField(max_digits=8, decimal_places=3, read_only=True)
+
+
 class QuestionVersionOptionSerializer(serializers.ModelSerializer):
+    dimension_weights = QuestionVersionOptionDimensionWeightSerializer(many=True, read_only=True)
+
     class Meta:
         model = QuestionVersionOption
         fields = [
             'id',
             'option_text',
+            'match_target',
             'media_url',
             'order',
             'is_correct',
             'option_score',
+            'dimension_weights',
         ]
         read_only_fields = fields
 
@@ -251,6 +264,7 @@ class QuestionVersionDetailSerializer(serializers.ModelSerializer):
     visibility = serializers.CharField(source='question.visibility', read_only=True)
     canonical_status = serializers.CharField(read_only=True)
     options = QuestionVersionOptionSerializer(many=True, read_only=True)
+    assets = QuestionAssetSerializer(many=True, read_only=True)
     reviews = QuestionReviewSerializer(many=True, read_only=True)
     status_history = QuestionStatusHistorySerializer(many=True, read_only=True)
     open_issue_count = serializers.SerializerMethodField()
@@ -299,6 +313,7 @@ class QuestionVersionDetailSerializer(serializers.ModelSerializer):
             'approved_at',
             'published_at',
             'options',
+            'assets',
             'reviews',
             'status_history',
             'open_issue_count',
@@ -330,8 +345,14 @@ class WorkflowCommentInputSerializer(serializers.Serializer):
     comment = serializers.CharField(required=False, allow_blank=True, default='')
 
 
+class OptionDimensionWeightInputSerializer(serializers.Serializer):
+    dimension_id = serializers.IntegerField(min_value=1)
+    weight = serializers.DecimalField(max_digits=8, decimal_places=3)
+
+
 class QuestionOptionInputSerializer(serializers.Serializer):
     option_text = serializers.CharField()
+    match_target = serializers.CharField(required=False, allow_blank=True, default='')
     media_url = serializers.CharField(max_length=500, required=False, allow_blank=True, default='')
     is_correct = serializers.BooleanField(default=False)
     option_score = serializers.DecimalField(
@@ -339,6 +360,11 @@ class QuestionOptionInputSerializer(serializers.Serializer):
         decimal_places=3,
         required=False,
         allow_null=True,
+    )
+    dimension_weights = OptionDimensionWeightInputSerializer(
+        many=True,
+        required=False,
+        default=list,
     )
 
 

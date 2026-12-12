@@ -147,6 +147,7 @@ class AttemptResponse(models.Model):
         related_name='multi_select_responses',
     )
     answer_text = models.TextField(blank=True)
+    matching_answers = models.JSONField(default=dict, blank=True)
     is_marked_for_review = models.BooleanField(default=False)
     is_correct = models.BooleanField(null=True, blank=True)
     score = models.DecimalField(max_digits=10, decimal_places=3, default=0)
@@ -186,6 +187,7 @@ class AttemptScore(models.Model):
     percentage = models.DecimalField(max_digits=7, decimal_places=3, default=0)
     is_passed = models.BooleanField(null=True, blank=True)
     scaled_score = models.DecimalField(max_digits=10, decimal_places=3, null=True, blank=True)
+    scaled_score_label = models.CharField(max_length=120, blank=True, default='')
     calculation_version = models.CharField(max_length=50, default='CTT-1')
     calculated_at = models.DateTimeField(auto_now=True)
 
@@ -408,3 +410,85 @@ class ReliabilityStatistic(models.Model):
 
     def __str__(self):
         return f'{self.method} reliability for analysis #{self.analysis_run_id}'
+
+
+class AttemptAssetPlayLog(models.Model):
+    """Server-enforced playback counter for audio/media assets during an exam attempt."""
+
+    attempt = models.ForeignKey(
+        Attempt,
+        on_delete=models.CASCADE,
+        related_name='asset_play_logs',
+    )
+    asset = models.ForeignKey(
+        'exams.AssessmentAssetSnapshot',
+        on_delete=models.PROTECT,
+        related_name='play_logs',
+    )
+    play_count = models.PositiveIntegerField(default=0)
+    first_played_at = models.DateTimeField(null=True, blank=True)
+    last_played_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['attempt', 'asset'],
+                name='uniq_attempt_asset_play_log',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=['attempt', 'asset'],
+                name='idx_attempt_asset_play',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Attempt #{self.attempt_id} - Asset #{self.asset_id} ({self.play_count}x)'
+
+
+class AttemptSectionProgress(models.Model):
+    """Tracks server-side per-section timer and lock state for LINEAR_LOCKED_SECTION exams."""
+
+    class Status(models.TextChoices):
+        LOCKED = 'LOCKED', 'Terkunci'
+        ACTIVE = 'ACTIVE', 'Aktif'
+        COMPLETED = 'COMPLETED', 'Selesai'
+        EXPIRED = 'EXPIRED', 'Waktu Habis'
+
+    attempt = models.ForeignKey(
+        Attempt,
+        on_delete=models.CASCADE,
+        related_name='section_progresses',
+    )
+    section = models.ForeignKey(
+        'exams.AssessmentSectionSnapshot',
+        on_delete=models.PROTECT,
+        related_name='attempt_progresses',
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.LOCKED,
+    )
+    started_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['attempt_id', 'section__section_order']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['attempt', 'section'],
+                name='uniq_attempt_section_progress',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=['attempt', 'status'],
+                name='idx_attempt_secprog_status',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Attempt #{self.attempt_id} - Section {self.section_id} ({self.status})'

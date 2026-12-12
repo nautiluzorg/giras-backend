@@ -111,12 +111,31 @@ def normalize_question_payload(payload):
                 else round(numeric_score, 3)
             )
 
+        raw_dim_weights = option.get('dimension_weights')
+        normalized_dim_weights = []
+        if raw_dim_weights is not None:
+            if not isinstance(raw_dim_weights, list):
+                raise AIGenerationValidationError(
+                    f'dimension_weights pada option #{index} harus berupa daftar.'
+                )
+            for dw in raw_dim_weights:
+                if not isinstance(dw, dict) or 'dimension_id' not in dw or 'weight' not in dw:
+                    raise AIGenerationValidationError(
+                        f'Setiap entri dimension_weights pada option #{index} wajib menyertakan dimension_id dan weight.'
+                    )
+                normalized_dim_weights.append({
+                    'dimension_id': int(dw['dimension_id']),
+                    'weight': dw['weight'],
+                })
+
         normalized_options.append({
             'option_text': cleaned_option_text,
+            'match_target': str(option.get('match_target', '') or '').strip(),
             'media_url': str(option.get('media_url', '') or '')[:500],
             'order': index,
-            'is_correct': raw_is_correct,
+            'is_correct': True if question_type == Question.QuestionType.MATCHING else raw_is_correct,
             'option_score': normalized_option_score,
+            'dimension_weights': normalized_dim_weights,
         })
 
     scored_options_count = sum(
@@ -127,7 +146,11 @@ def normalize_question_payload(payload):
             'Jika menggunakan bobot skor (option_score), seluruh opsi harus memiliki option_score.'
         )
 
-    has_weighted_options = bool(normalized_options) and scored_options_count == len(normalized_options)
+    has_dimension_weights = any(opt.get('dimension_weights') for opt in normalized_options)
+    has_weighted_options = (
+        (bool(normalized_options) and scored_options_count == len(normalized_options))
+        or has_dimension_weights
+    )
 
     if question_type in OBJECTIVE_TYPES:
         if len(normalized_options) < 2:
@@ -155,6 +178,17 @@ def normalize_question_payload(payload):
             if question_type == Question.QuestionType.MULTIPLE_CHOICE and correct_count < 1:
                 raise AIGenerationValidationError(
                     'Multiple choice harus memiliki minimal satu jawaban benar.'
+                )
+
+    if question_type == Question.QuestionType.MATCHING:
+        if len(normalized_options) < 2:
+            raise AIGenerationValidationError(
+                'Soal menjodohkan (MATCHING) minimal memiliki dua pasangan.'
+            )
+        for opt in normalized_options:
+            if not opt.get('match_target'):
+                raise AIGenerationValidationError(
+                    f'Pasangan #{opt["order"]} pada soal MATCHING wajib mengisi match_target.'
                 )
 
     return {

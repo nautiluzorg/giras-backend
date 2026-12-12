@@ -1,4 +1,5 @@
 from django.db.models import Q
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -20,6 +21,7 @@ from config.throttles import (
 )
 
 from .models import AuditLog
+from .portability_service import build_personal_data_export
 from .serializers import (
     AuditLogSerializer,
     ChangePasswordInputSerializer,
@@ -285,3 +287,19 @@ class AdminAuditLogListAPIView(APIView):
             )
 
         return paginate_response(request, qs, AuditLogSerializer, view=self)
+
+
+class ExportMyPersonalDataAPIView(APIView):
+    """UU No. 27 Tahun 2022 (UU PDP) self-service personal data portability endpoint."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [PasswordResetRateThrottle]
+
+    @extend_schema(
+        operation_id='auth_me_export_data',
+        responses={200: OpenApiTypes.OBJECT},
+    )
+    def get(self, request):
+        ip = request.META.get('REMOTE_ADDR')
+        payload = build_personal_data_export(request.user, ip_address=ip)
+        return Response(payload, status=status.HTTP_200_OK)

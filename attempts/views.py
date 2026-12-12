@@ -23,9 +23,16 @@ from config.permissions import (
 )
 from config.tasks import dispatch_background_task, is_async_mode_enabled
 from exams.models import AssessmentRevision, Exam
+from profiling.services import serialize_attempt_dimension_profile
 
+from .asset_service import (
+    AssetNotFoundError,
+    AssetPlayLimitExceededError,
+    record_attempt_asset_play,
+)
 from .dashboard_service import build_participant_dashboard_summary
 from .diagnostics import build_attempt_diagnostics
+from .distribution_service import build_exam_score_distribution
 from .export_service import build_exam_scores_csv
 from .models import AssessmentAnalysisRun, Attempt, AttemptResponse, AttemptScore
 from .proctor_service import record_attempt_heartbeat
@@ -34,16 +41,24 @@ from .proctoring_service import (
     extract_client_ip,
     record_proctoring_event,
 )
+from .section_service import (
+    SectionNavigationError,
+    advance_attempt_section,
+    sync_attempt_section_progress,
+)
 from .serializers import (
     AssessmentAnalysisRunSerializer,
+    AttemptAssetSnapshotSerializer,
     AttemptProctoringEventSerializer,
     AttemptQuestionSnapshotSerializer,
     AttemptResponseSavedSerializer,
     AttemptScoreSerializer,
+    AttemptSectionAdvanceResponseSerializer,
     AttemptSectionScoreSerializer,
     AttemptSerializer,
     CreateAnalysisRunInputSerializer,
     ExamProctoringSummaryItemSerializer,
+    ExamScoreDistributionSerializer,
     GradedAttemptResponseSerializer,
     ManualGradeInputSerializer,
     MyAttemptHistorySerializer,
@@ -208,13 +223,61 @@ class AttemptDetailAPIView(APIView):
 
     @extend_schema(responses=AttemptSerializer)
     def get(self, request, attempt_id):
-        attempt, forbidden = _get_authorized_attempt(request, attempt_id)
+        attempt, forbidden = _get_authorized_attempt(
+            request,
+            attempt_id,
+            select_related=('exam', 'assessment_revision'),
+        )
         if forbidden is not None:
             return forbidden
 
         attempt = sync_attempt_expiration(attempt)
+        sync_attempt_section_progress(attempt)
         serializer = AttemptSerializer(attempt)
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class AttemptAdvanceSectionAPIView(APIView):
+    permission_classes = [IsParticipantOrAdmin]
+
+    @extend_schema(
+        request=None,
+        responses={200: AttemptSectionAdvanceResponseSerializer},
+    )
+    def post(self, request, attempt_id: int, section_id: int):
+        attempt, forbidden = _get_authorized_attempt(request, attempt_id)
+        if forbidden is not None:
+            return forbidden
+
+        try:
+            result = advance_attempt_section(attempt, section_id)
+        except (AttemptStateError, SectionNavigationError) as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+        return Response(result, status=status.HTTP_200_OK)
+
+
+class ExamScoreDistributionAPIView(APIView):
+    permission_classes = [IsInternalStaff]
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(name='session_id', type=int, required=False),
+            OpenApiParameter(name='bins', type=int, required=False),
+        ],
+        responses={200: ExamScoreDistributionSerializer},
+    )
+    def get(self, request, exam_id: int):
+        exam = get_object_or_404(Exam, pk=exam_id)
+        raw_session = request.query_params.get('session_id', '').strip()
+        session_id = int(raw_session) if raw_session.isdigit() else None
+        raw_bins = request.query_params.get('bins', '').strip()
+        bin_count = int(raw_bins) if raw_bins.isdigit() else 10
+        data = build_exam_score_distribution(
+            exam,
+            session_id=session_id,
+            bin_count=bin_count,
+        )
+        return Response(data, status=status.HTTP_200_OK)
 
 
 class AttemptHeartbeatAPIView(APIView):
@@ -253,7 +316,7 @@ class AttemptQuestionListAPIView(APIView):
         all_items = list(
             attempt.assessment_revision.items
             .select_related('section', 'stimulus')
-            .prefetch_related('options')
+            .prefetch_related('options', 'assets', 'stimulus__assets')
             .order_by('question_order')
         )
         item_orders = list(attempt.item_orders.order_by('display_order'))
@@ -278,6 +341,9 @@ class AttemptQuestionListAPIView(APIView):
             response.item_id: response
             for response in attempt.responses.prefetch_related('selected_options')
         }
+        play_counts_by_asset = dict(
+            attempt.asset_play_logs.values_list('asset_id', 'play_count')
+        )
         serializer = AttemptQuestionSnapshotSerializer(
             items,
             many=True,
@@ -285,9 +351,43 @@ class AttemptQuestionListAPIView(APIView):
                 'responses_by_item': responses_by_item,
                 'display_order_by_item': display_order_by_item,
                 'option_order_by_item': option_order_by_item,
+                'attempt_seed': attempt.id,
+                'play_counts_by_asset': play_counts_by_asset,
             },
         )
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class AttemptAssetPlayAPIView(APIView):
+    permission_classes = [IsParticipantOrAdmin]
+
+    @extend_schema(
+        request=None,
+        responses={200: AttemptAssetSnapshotSerializer},
+    )
+    def post(self, request, attempt_id: int, asset_id: int):
+        attempt, forbidden = _get_authorized_attempt(request, attempt_id)
+        if forbidden is not None:
+            return forbidden
+
+        try:
+            data = record_attempt_asset_play(attempt, asset_id)
+        except AttemptStateError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+        except AssetNotFoundError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except AssetPlayLimitExceededError as exc:
+            return Response(
+                {
+                    'detail': str(exc),
+                    'play_count': exc.play_count,
+                    'max_plays': exc.max_plays,
+                    'remaining_plays': 0,
+                    'can_play': False,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(data, status=status.HTTP_200_OK)
 
 
 class SaveAttemptResponseAPIView(APIView):
@@ -307,6 +407,7 @@ class SaveAttemptResponseAPIView(APIView):
             'selected_option_id',
             'selected_option_ids',
             'answer_text',
+            'matching_answers',
             'is_marked_for_review',
         ):
             if optional_key in validated:
@@ -368,6 +469,7 @@ class SubmitAttemptAPIView(APIView):
                 'attempt': AttemptSerializer(finalized_attempt).data,
                 'score': AttemptScoreSerializer(score).data,
                 'section_scores': AttemptSectionScoreSerializer(section_scores, many=True).data,
+                'dimension_profile': serialize_attempt_dimension_profile(finalized_attempt),
             },
             status=status.HTTP_200_OK,
         )
@@ -458,6 +560,19 @@ class AttemptResultAPIView(APIView):
                     [opt.id for opt in response.selected_options.all()] if response else []
                 ),
                 'answer_text': response.answer_text if response else '',
+                'matching_answers': response.matching_answers if response else {},
+                'correct_matching_pairs': (
+                    [
+                        {
+                            'option_id': opt.id,
+                            'prompt': opt.option_text_snapshot,
+                            'match_target': opt.match_target_snapshot,
+                        }
+                        for opt in item.options.all()
+                    ]
+                    if allow_explanation and item.question_type_snapshot == 'MATCHING'
+                    else []
+                ),
                 'is_marked_for_review': response.is_marked_for_review if response else False,
                 'is_correct': response.is_correct if response else None,
                 'score': str(response.score) if response else '0.000',
@@ -474,6 +589,7 @@ class AttemptResultAPIView(APIView):
                 'subject_diagnostics': diagnostics['subject_diagnostics'],
                 'topic_diagnostics': diagnostics['topic_diagnostics'],
                 'competency_diagnostics': diagnostics['competency_diagnostics'],
+                'dimension_profile': serialize_attempt_dimension_profile(attempt),
                 'items': item_results,
             },
             status=status.HTTP_200_OK,

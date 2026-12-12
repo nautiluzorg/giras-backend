@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from .asset_views import QuestionAssetSerializer
 from .models import (
     Competency,
     LearningIndicator,
@@ -129,6 +130,7 @@ class TagMasterSerializer(serializers.ModelSerializer):
 
 class QuestionStimulusMasterSerializer(serializers.ModelSerializer):
     source_name = serializers.CharField(source='source.name', read_only=True, default=None)
+    assets = QuestionAssetSerializer(many=True, read_only=True)
 
     class Meta:
         model = QuestionStimulus
@@ -141,6 +143,7 @@ class QuestionStimulusMasterSerializer(serializers.ModelSerializer):
             'visibility',
             'source',
             'source_name',
+            'assets',
             'created_by',
             'created_at',
             'updated_at',
@@ -149,6 +152,7 @@ class QuestionStimulusMasterSerializer(serializers.ModelSerializer):
             'id',
             'organization',
             'source_name',
+            'assets',
             'created_by',
             'created_at',
             'updated_at',

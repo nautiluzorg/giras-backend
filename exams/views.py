@@ -162,10 +162,17 @@ class ExamDetailAPIView(APIView):
             'exam_type',
         ).filter(is_active=True)
         if not is_admin_user(request.user):
+            from attempts.models import Attempt
+
             user_org_ids = get_user_organization_ids(request.user)
-            qs = qs.filter(
-                Q(visibility=ExamVisibility.PUBLIC) | Q(organization_id__in=user_org_ids)
-            )
+            has_attempt_on_exam = Attempt.objects.filter(
+                exam_id=pk,
+                participant=request.user,
+            ).exists()
+            if not has_attempt_on_exam:
+                qs = qs.filter(
+                    Q(visibility=ExamVisibility.PUBLIC) | Q(organization_id__in=user_org_ids)
+                )
         exam = get_object_or_404(qs, pk=pk)
         serializer = ExamSerializer(exam)
         return Response(serializer.data)

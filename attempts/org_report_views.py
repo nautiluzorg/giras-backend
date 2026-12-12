@@ -13,7 +13,7 @@ from config.pagination import (
     paginated_serializer_class,
 )
 from config.permissions import is_admin_user
-from exams.models import ExamSession
+from exams.models import Exam, ExamSession
 from organizations.models import Organization, OrganizationMember
 from organizations.permissions import (
     ORG_REPORTING_ROLES,
@@ -22,12 +22,14 @@ from organizations.permissions import (
     user_has_org_role,
 )
 
+from .distribution_service import build_exam_score_distribution
 from .org_reports_service import (
     build_org_academic_report,
     build_org_ranking,
     build_org_session_scores_csv,
     build_org_student_report,
 )
+from .serializers import ExamScoreDistributionSerializer
 
 
 class OrgRankingEntrySerializer(serializers.Serializer):
@@ -179,3 +181,28 @@ class OrgSessionExportCSVAPIView(APIView):
             f'attachment; filename="rekap_{org.code.lower()}_{safe_code}.csv"'
         )
         return response
+
+
+class OrgExamScoreDistributionAPIView(APIView):
+    permission_classes = [IsOrgReportingRole]
+
+    @extend_schema(
+        operation_id='org_exam_score_distribution',
+        parameters=[
+            OpenApiParameter(name='session_id', type=int, required=False),
+            OpenApiParameter(name='bins', type=int, required=False),
+        ],
+        responses={200: ExamScoreDistributionSerializer},
+    )
+    def get(self, request, org_id, exam_id):
+        org = _get_org_or_404(request, org_id)
+        exam = get_object_or_404(Exam, pk=exam_id, organization=org)
+        session_id = _parse_int_param(request, 'session_id')
+        bins = _parse_int_param(request, 'bins') or 10
+        data = build_exam_score_distribution(
+            exam,
+            organization_id=org.id,
+            session_id=session_id,
+            bin_count=bins,
+        )
+        return Response(data, status=status.HTTP_200_OK)

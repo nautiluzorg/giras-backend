@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from accounts.audit import record_audit_log
 from accounts.models import AuditLog
+from billing.b2c_subscription_service import user_has_active_subscription_for_exam
 from config.cache_utils import invalidate_exam_leaderboard_cache
 from config.permissions import is_admin_user
 from exams.models import (
@@ -23,6 +24,7 @@ from exams.models import (
 from exams.services import get_active_revision
 from organizations.models import ClassGroupMember, OrganizationMember
 from organizations.permissions import ORG_STAFF_ROLES, user_has_org_role
+from profiling.services import compute_attempt_dimension_profile
 
 from .models import (
     AssessmentAnalysisRun,
@@ -34,6 +36,12 @@ from .models import (
     DistractorStatistic,
     ItemStatistic,
     ReliabilityStatistic,
+)
+from .scaling_service import compute_scaled_score
+from .section_service import (
+    SectionNavigationError,
+    initialize_attempt_section_progress,
+    validate_item_section_editable,
 )
 
 SCORE_QUANT = Decimal('0.001')
@@ -152,6 +160,8 @@ def start_or_resume_attempt(
     access_token: str = '',
     session_id: int | None = None,
     resume_if_active: bool = False,
+    bypass_org_membership_check: bool = False,
+    organization_override=None,
 ) -> tuple[Attempt, bool]:
     """Create an IN_PROGRESS attempt (or idempotently resume active one) with policy checks."""
     now = timezone.now()
@@ -188,8 +198,13 @@ def start_or_resume_attempt(
         raise AttemptStateError('Periode pengerjaan ujian sudah ditutup.')
 
     # 2.5 Organization-scoped exam membership check
-    resolved_organization = exam.organization
-    if exam.visibility == ExamVisibility.ORG_ONLY and exam.organization_id and not is_admin:
+    resolved_organization = organization_override or exam.organization
+    if (
+        exam.visibility == ExamVisibility.ORG_ONLY
+        and exam.organization_id
+        and not is_admin
+        and not bypass_org_membership_check
+    ):
         if user is None or not OrganizationMember.objects.filter(
             organization_id=exam.organization_id,
             organization__is_active=True,
@@ -290,7 +305,7 @@ def start_or_resume_attempt(
             )
             if not participant_already_in_session and used_slots >= exam_session.max_participants:
                 raise AttemptStateError('Kuota peserta untuk sesi ujian ini telah penuh.')
-    elif not is_admin:
+    elif not is_admin and not bypass_org_membership_check:
         _validate_access_token(
             exam.access_token,
             access_token,
@@ -313,14 +328,21 @@ def start_or_resume_attempt(
         if first_cg is not None:
             resolved_class_group = first_cg.class_group
 
-    # 4. Enrollment check for paid/restricted exams
-    if not exam.is_free and user is not None and not is_admin:
+    # 4. Enrollment check for paid/restricted exams (supports active B2C UserSubscription)
+    if not exam.is_free and user is not None and not is_admin and not bypass_org_membership_check:
         enrollment = ExamEnrollment.objects.filter(
             exam=exam,
             user=user,
             status=ExamEnrollment.Status.ACTIVE,
         ).first()
-        if enrollment is None or (enrollment.expires_at and now > enrollment.expires_at):
+        has_valid_enrollment = (
+            enrollment is not None and (enrollment.expires_at is None or now <= enrollment.expires_at)
+        )
+        if not has_valid_enrollment and not user_has_active_subscription_for_exam(
+            user,
+            exam,
+            now=now,
+        ):
             raise AttemptForbiddenError(
                 'Anda belum terdaftar atau tidak memiliki akses aktif untuk tryout ini.'
             )
@@ -352,6 +374,7 @@ def start_or_resume_attempt(
     attempt.expires_at = attempt.started_at + timedelta(minutes=exam.duration)
     attempt.save(update_fields=['expires_at'])
     _create_attempt_item_orders(attempt, exam, seed=seed)
+    initialize_attempt_section_progress(attempt, now=attempt.started_at)
     return attempt, True
 
 
@@ -407,6 +430,7 @@ def save_attempt_response(
     selected_option_id=_UNSET,
     selected_option_ids=_UNSET,
     answer_text=_UNSET,
+    matching_answers=_UNSET,
     is_marked_for_review=_UNSET,
 ) -> AttemptResponse:
     """Save or update a participant response (and/or review flag) against an active snapshot."""
@@ -432,6 +456,10 @@ def save_attempt_response(
                 raise AttemptValidationError(
                     'Item soal tidak ditemukan pada revision attempt ini.'
                 )
+            try:
+                validate_item_section_editable(locked_attempt, item)
+            except SectionNavigationError as exc:
+                raise AttemptStateError(str(exc)) from exc
 
             existing_response = (
                 AttemptResponse.objects
@@ -444,6 +472,7 @@ def save_attempt_response(
                 selected_option_id is not _UNSET
                 or selected_option_ids is not _UNSET
                 or answer_text is not _UNSET
+                or matching_answers is not _UNSET
             )
 
             if answer_fields_provided:
@@ -454,11 +483,48 @@ def save_attempt_response(
                     if answer_text is _UNSET
                     else (answer_text or '')
                 )
+                raw_matching = (
+                    (existing_response.matching_answers if existing_response else {})
+                    if matching_answers is _UNSET
+                    else (matching_answers or {})
+                )
 
                 selected_option = None
                 multi_options = None
+                normalized_matching = {}
 
-                if item.question_type_snapshot == 'MULTIPLE_CHOICE':
+                if item.question_type_snapshot == 'MATCHING':
+                    if not isinstance(raw_matching, dict):
+                        raise AttemptValidationError(
+                            'matching_answers harus berupa objek peta {option_id: target}.'
+                        )
+                    item_options = list(
+                        AssessmentOptionSnapshot.objects.filter(item_id=item.id)
+                    )
+                    valid_opt_ids = {str(opt.id) for opt in item_options}
+                    valid_targets_by_cf = {
+                        (opt.match_target_snapshot or '').strip().casefold(): (
+                            opt.match_target_snapshot or ''
+                        ).strip()
+                        for opt in item_options
+                        if (opt.match_target_snapshot or '').strip()
+                    }
+                    for raw_key, raw_val in raw_matching.items():
+                        key_str = str(raw_key).strip()
+                        if key_str not in valid_opt_ids:
+                            raise AttemptValidationError(
+                                f'Option ID "{key_str}" tidak valid untuk item soal MATCHING ini.'
+                            )
+                        val_str = str(raw_val or '').strip()
+                        if not val_str:
+                            continue
+                        canonical = valid_targets_by_cf.get(val_str.casefold())
+                        if canonical is None:
+                            raise AttemptValidationError(
+                                f'Target pasangan "{val_str}" tidak valid untuk item soal ini.'
+                            )
+                        normalized_matching[key_str] = canonical
+                elif item.question_type_snapshot == 'MULTIPLE_CHOICE':
                     if raw_opt_ids is not None:
                         unique_ids = list(dict.fromkeys(raw_opt_ids))
                         found_options = list(
@@ -507,6 +573,7 @@ def save_attempt_response(
                     defaults={
                         'selected_option': selected_option,
                         'answer_text': raw_text,
+                        'matching_answers': normalized_matching,
                         'is_marked_for_review': resolved_review_flag,
                     },
                 )
@@ -739,6 +806,46 @@ def score_attempt(attempt: Attempt) -> AttemptScore:
                     section_totals[item.section_id] += response.score
                 continue
 
+            if item.question_type_snapshot == 'MATCHING':
+                item_options = list(item.options.all())
+                raw_map = response.matching_answers or {}
+                cleaned_map = {
+                    str(k).strip(): str(v).strip()
+                    for k, v in raw_map.items()
+                    if str(v or '').strip()
+                }
+                if not cleaned_map or not item_options:
+                    continue
+
+                total_pairs = len(item_options)
+                correct_pairs = sum(
+                    1
+                    for opt in item_options
+                    if cleaned_map.get(str(opt.id), '').casefold()
+                    == (opt.match_target_snapshot or '').strip().casefold()
+                )
+                exact_match = correct_pairs == total_pairs
+                wrong_penalty = _resolve_wrong_penalty(item)
+
+                if item.scoring_rule == 'MATCHING_EXACT':
+                    response.score = item.weight if exact_match else -wrong_penalty
+                else:
+                    if correct_pairs == 0 and wrong_penalty > Decimal('0'):
+                        response.score = -wrong_penalty
+                    else:
+                        ratio = Decimal(correct_pairs) / Decimal(total_pairs)
+                        response.score = (item.weight * ratio).quantize(
+                            SCORE_QUANT, rounding=ROUND_HALF_UP
+                        )
+
+                response.is_correct = exact_match
+                response.submitted_at = response.submitted_at or now
+                responses_to_update.append(response)
+                total_score += response.score
+                if item.section_id:
+                    section_totals[item.section_id] += response.score
+                continue
+
             if item.question_type_snapshot == 'MULTIPLE_CHOICE':
                 chosen_options = list(response.selected_options.all())
                 if any(opt.item_id != item.id for opt in chosen_options):
@@ -857,15 +964,31 @@ def score_attempt(attempt: Attempt) -> AttemptScore:
             PERCENT_QUANT, rounding=ROUND_HALF_UP
         )
 
-        return AttemptScore.objects.update_or_create(
+        scaling_cfg = (
+            attempt.assessment_revision.scaling_config_snapshot
+            or attempt.exam.scaling_config
+            or {}
+        )
+        scaled_score, scaled_score_label = compute_scaled_score(
+            total_score=total_score,
+            max_score=max_score,
+            percentage=percentage,
+            scaling_config=scaling_cfg,
+        )
+
+        score_obj = AttemptScore.objects.update_or_create(
             attempt=attempt,
             defaults={
                 'total_score': total_score,
                 'max_score': max_score,
                 'percentage': percentage,
                 'is_passed': overall_passed,
+                'scaled_score': scaled_score,
+                'scaled_score_label': scaled_score_label,
             },
         )[0]
+        compute_attempt_dimension_profile(attempt)
+        return score_obj
 
 
 def calculate_ctt_analysis(analysis_run: AssessmentAnalysisRun) -> AssessmentAnalysisRun:

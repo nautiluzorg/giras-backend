@@ -1,3 +1,5 @@
+import random
+
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
@@ -9,17 +11,20 @@ from exams.models import (
     AssessmentStimulusSnapshot,
 )
 
+from .asset_service import serialize_attempt_asset_snapshot
 from .models import (
     AssessmentAnalysisRun,
     Attempt,
     AttemptProctoringEvent,
     AttemptResponse,
     AttemptScore,
+    AttemptSectionProgress,
     AttemptSectionScore,
     DistractorStatistic,
     ItemStatistic,
     ReliabilityStatistic,
 )
+from .section_service import serialize_attempt_section_progress
 
 
 class StartAttemptInputSerializer(serializers.Serializer):
@@ -43,6 +48,7 @@ class AttemptScoreSerializer(serializers.ModelSerializer):
             'percentage',
             'is_passed',
             'scaled_score',
+            'scaled_score_label',
             'calculation_version',
             'calculated_at',
         ]
@@ -70,8 +76,57 @@ class AttemptSectionScoreSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class AttemptSectionProgressSerializer(serializers.Serializer):
+    section_id = serializers.IntegerField(read_only=True)
+    code = serializers.CharField(read_only=True)
+    name = serializers.CharField(read_only=True)
+    section_order = serializers.IntegerField(read_only=True)
+    duration_minutes = serializers.IntegerField(read_only=True, allow_null=True)
+    status = serializers.CharField(read_only=True)
+    started_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    expires_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    completed_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    remaining_seconds = serializers.IntegerField(read_only=True, allow_null=True)
+
+
+class AttemptSectionAdvanceResponseSerializer(serializers.Serializer):
+    attempt_id = serializers.IntegerField(read_only=True)
+    active_section_id = serializers.IntegerField(read_only=True, allow_null=True)
+    all_sections_completed = serializers.BooleanField(read_only=True)
+    section_progress = AttemptSectionProgressSerializer(many=True, read_only=True)
+
+
+class ExamScoreDistributionBinSerializer(serializers.Serializer):
+    label = serializers.CharField(read_only=True)
+    min_pct = serializers.FloatField(read_only=True)
+    max_pct = serializers.FloatField(read_only=True)
+    count = serializers.IntegerField(read_only=True)
+
+
+class ExamScoreDistributionSerializer(serializers.Serializer):
+    exam_id = serializers.IntegerField(read_only=True)
+    exam_title = serializers.CharField(read_only=True)
+    attempt_count = serializers.IntegerField(read_only=True)
+    pass_count = serializers.IntegerField(read_only=True)
+    pass_rate_pct = serializers.FloatField(read_only=True, allow_null=True)
+    mean_score = serializers.FloatField(read_only=True, allow_null=True)
+    std_dev = serializers.FloatField(read_only=True, allow_null=True)
+    min_score = serializers.FloatField(read_only=True, allow_null=True)
+    max_score = serializers.FloatField(read_only=True, allow_null=True)
+    q1 = serializers.FloatField(read_only=True, allow_null=True)
+    median = serializers.FloatField(read_only=True, allow_null=True)
+    q3 = serializers.FloatField(read_only=True, allow_null=True)
+    mean_percentage = serializers.FloatField(read_only=True, allow_null=True)
+    mean_scaled_score = serializers.FloatField(read_only=True, allow_null=True)
+    histogram = ExamScoreDistributionBinSerializer(many=True, read_only=True)
+
+
 class AttemptSerializer(serializers.ModelSerializer):
     remaining_seconds = serializers.SerializerMethodField()
+    navigation_mode = serializers.SerializerMethodField()
+    instructions = serializers.SerializerMethodField()
+    active_section_id = serializers.SerializerMethodField()
+    section_progress = serializers.SerializerMethodField()
 
     class Meta:
         model = Attempt
@@ -91,6 +146,10 @@ class AttemptSerializer(serializers.ModelSerializer):
             'extra_time_minutes',
             'remaining_seconds',
             'violation_count',
+            'navigation_mode',
+            'instructions',
+            'active_section_id',
+            'section_progress',
         ]
         read_only_fields = fields
 
@@ -101,6 +160,29 @@ class AttemptSerializer(serializers.ModelSerializer):
             return 0
         delta = (obj.expires_at - timezone.now()).total_seconds()
         return max(0, int(delta))
+
+    def get_navigation_mode(self, obj: Attempt) -> str:
+        if obj.assessment_revision_id:
+            return obj.assessment_revision.navigation_mode_snapshot
+        return obj.exam.navigation_mode if obj.exam_id else 'FREE'
+
+    def get_instructions(self, obj: Attempt) -> str:
+        if obj.assessment_revision_id and obj.assessment_revision.instructions_snapshot:
+            return obj.assessment_revision.instructions_snapshot
+        return (obj.exam.instructions or '') if obj.exam_id else ''
+
+    @extend_schema_field(AttemptSectionProgressSerializer(many=True))
+    def get_section_progress(self, obj: Attempt) -> list[dict]:
+        return serialize_attempt_section_progress(obj)
+
+    def get_active_section_id(self, obj: Attempt) -> int | None:
+        active = (
+            obj.section_progresses
+            .filter(status=AttemptSectionProgress.Status.ACTIVE)
+            .values_list('section_id', flat=True)
+            .first()
+        )
+        return active
 
 
 class MyAttemptHistorySerializer(serializers.ModelSerializer):
@@ -149,10 +231,26 @@ class AttemptSectionInfoSerializer(serializers.ModelSerializer):
         ]
 
 
+class AttemptAssetSnapshotSerializer(serializers.Serializer):
+    id = serializers.IntegerField(read_only=True)
+    asset_type = serializers.CharField(read_only=True)
+    title = serializers.CharField(read_only=True)
+    file_url = serializers.CharField(read_only=True)
+    mime_type = serializers.CharField(read_only=True)
+    file_size_bytes = serializers.IntegerField(read_only=True)
+    duration_seconds = serializers.IntegerField(read_only=True, allow_null=True)
+    max_plays = serializers.IntegerField(read_only=True)
+    play_count = serializers.IntegerField(read_only=True)
+    remaining_plays = serializers.IntegerField(read_only=True, allow_null=True)
+    can_play = serializers.BooleanField(read_only=True)
+    display_order = serializers.IntegerField(read_only=True)
+
+
 class AttemptStimulusInfoSerializer(serializers.ModelSerializer):
     title = serializers.CharField(source='title_snapshot', read_only=True)
     content = serializers.CharField(source='content_snapshot', read_only=True)
     media_url = serializers.CharField(source='media_url_snapshot', read_only=True)
+    assets = serializers.SerializerMethodField()
 
     class Meta:
         model = AssessmentStimulusSnapshot
@@ -161,6 +259,15 @@ class AttemptStimulusInfoSerializer(serializers.ModelSerializer):
             'title',
             'content',
             'media_url',
+            'assets',
+        ]
+
+    @extend_schema_field(AttemptAssetSnapshotSerializer(many=True))
+    def get_assets(self, obj: AssessmentStimulusSnapshot) -> list[dict]:
+        play_counts = self.context.get('play_counts_by_asset', {})
+        return [
+            serialize_attempt_asset_snapshot(asset, play_counts)
+            for asset in obj.assets.all()
         ]
 
 
@@ -186,7 +293,9 @@ class AttemptQuestionSnapshotSerializer(serializers.ModelSerializer):
     order = serializers.SerializerMethodField()
     section = AttemptSectionInfoSerializer(read_only=True)
     stimulus = AttemptStimulusInfoSerializer(read_only=True)
+    assets = serializers.SerializerMethodField()
     options = serializers.SerializerMethodField()
+    matching_targets = serializers.SerializerMethodField()
     saved_response = serializers.SerializerMethodField()
 
     class Meta:
@@ -200,8 +309,18 @@ class AttemptQuestionSnapshotSerializer(serializers.ModelSerializer):
             'weight',
             'section',
             'stimulus',
+            'assets',
             'options',
+            'matching_targets',
             'saved_response',
+        ]
+
+    @extend_schema_field(AttemptAssetSnapshotSerializer(many=True))
+    def get_assets(self, obj: AssessmentItemSnapshot) -> list[dict]:
+        play_counts = self.context.get('play_counts_by_asset', {})
+        return [
+            serialize_attempt_asset_snapshot(asset, play_counts)
+            for asset in obj.assets.all()
         ]
 
     def get_order(self, obj: AssessmentItemSnapshot) -> int:
@@ -231,6 +350,20 @@ class AttemptQuestionSnapshotSerializer(serializers.ModelSerializer):
 
         return AttemptOptionSnapshotSerializer(all_options, many=True).data
 
+    def get_matching_targets(self, obj: AssessmentItemSnapshot) -> list[str]:
+        if obj.question_type_snapshot != 'MATCHING':
+            return []
+        targets = [
+            opt.match_target_snapshot
+            for opt in obj.options.all()
+            if (opt.match_target_snapshot or '').strip()
+        ]
+        if len(targets) > 1:
+            seed_val = self.context.get('attempt_seed', 0)
+            rng = random.Random(f'{seed_val}:{obj.id}')
+            rng.shuffle(targets)
+        return targets
+
     @extend_schema_field(dict)
     def get_saved_response(self, obj: AssessmentItemSnapshot) -> dict | None:
         responses_by_item = self.context.get('responses_by_item', {})
@@ -242,6 +375,7 @@ class AttemptQuestionSnapshotSerializer(serializers.ModelSerializer):
             'selected_option_id': response.selected_option_id,
             'selected_option_ids': [opt.id for opt in response.selected_options.all()],
             'answer_text': response.answer_text,
+            'matching_answers': response.matching_answers or {},
             'is_marked_for_review': response.is_marked_for_review,
             'answered_at': response.answered_at,
         }
@@ -256,6 +390,11 @@ class SaveAttemptResponseInputSerializer(serializers.Serializer):
         allow_null=True,
     )
     answer_text = serializers.CharField(required=False, allow_blank=True)
+    matching_answers = serializers.DictField(
+        child=serializers.CharField(allow_blank=True),
+        required=False,
+        allow_null=True,
+    )
     is_marked_for_review = serializers.BooleanField(required=False)
 
 
@@ -271,6 +410,7 @@ class AttemptResponseSavedSerializer(serializers.ModelSerializer):
             'selected_option',
             'selected_option_ids',
             'answer_text',
+            'matching_answers',
             'is_marked_for_review',
             'answered_at',
         ]

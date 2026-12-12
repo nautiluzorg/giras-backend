@@ -74,6 +74,10 @@ INSTALLED_APPS = [
     #Local apps
     'accounts',
     'organizations',
+    'corporate',
+    'training',
+    'profiling',
+    'readiness',
     'billing',
     'exams',
     'attempts',

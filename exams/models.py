@@ -36,8 +36,17 @@ class ExamVisibility(models.TextChoices):
 
 
 class Exam(models.Model):
+    class NavigationMode(models.TextChoices):
+        FREE = 'FREE', 'Bebas Pindah Section'
+        LINEAR_LOCKED_SECTION = 'LINEAR_LOCKED_SECTION', 'Linear / Section Terkunci Berurutan'
+
     title = models.CharField(max_length=200)
     description = models.TextField(blank=True)
+    instructions = models.TextField(
+        blank=True,
+        default='',
+        help_text='Petunjuk khusus pengerjaan ujian yang ditampilkan sebelum peserta memulai.',
+    )
     organization = models.ForeignKey(
         'organizations.Organization',
         on_delete=models.SET_NULL,
@@ -124,6 +133,17 @@ class Exam(models.Model):
         blank=True,
         default='',
         help_text='Catatan batasan/disclaimer khusus (kosongkan untuk memakai disclaimer standar).',
+    )
+    navigation_mode = models.CharField(
+        max_length=30,
+        choices=NavigationMode.choices,
+        default=NavigationMode.FREE,
+        help_text='Mode navigasi antar-section: FREE atau LINEAR_LOCKED_SECTION.',
+    )
+    scaling_config = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text='Konfigurasi konversi scaled_score opsional (mis. LINEAR_RANGE atau MULTIPLIER).',
     )
 
     class Meta:
@@ -411,6 +431,13 @@ class AssessmentRevision(models.Model):
         choices=Status.choices,
         default=Status.DRAFT,
     )
+    instructions_snapshot = models.TextField(blank=True, default='')
+    navigation_mode_snapshot = models.CharField(
+        max_length=30,
+        choices=Exam.NavigationMode.choices,
+        default=Exam.NavigationMode.FREE,
+    )
+    scaling_config_snapshot = models.JSONField(default=dict, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -662,6 +689,7 @@ class AssessmentOptionSnapshot(models.Model):
         related_name='assessment_snapshots',
     )
     option_text_snapshot = models.TextField()
+    match_target_snapshot = models.TextField(blank=True, default='')
     media_url_snapshot = models.CharField(max_length=500, blank=True)
     option_order = models.PositiveIntegerField()
     is_correct_snapshot = models.BooleanField(default=False)
@@ -671,6 +699,7 @@ class AssessmentOptionSnapshot(models.Model):
         null=True,
         blank=True,
     )
+    dimension_weights_snapshot = models.JSONField(default=list, blank=True)
 
     class Meta:
         ordering = ['item_id', 'option_order']
@@ -707,3 +736,83 @@ class AssessmentOptionSnapshot(models.Model):
 
     def __str__(self):
         return f'{self.item} - Option {self.option_order}'
+
+
+class AssessmentAssetSnapshot(models.Model):
+    """Immutable snapshot of media/audio/document assets attached to a frozen stimulus or item."""
+
+    revision = models.ForeignKey(
+        AssessmentRevision,
+        on_delete=models.PROTECT,
+        related_name='assets',
+    )
+    stimulus = models.ForeignKey(
+        AssessmentStimulusSnapshot,
+        on_delete=models.PROTECT,
+        related_name='assets',
+        null=True,
+        blank=True,
+    )
+    item = models.ForeignKey(
+        AssessmentItemSnapshot,
+        on_delete=models.PROTECT,
+        related_name='assets',
+        null=True,
+        blank=True,
+    )
+    source_asset = models.ForeignKey(
+        'questions.QuestionAsset',
+        on_delete=models.SET_NULL,
+        related_name='assessment_snapshots',
+        null=True,
+        blank=True,
+    )
+    asset_type_snapshot = models.CharField(max_length=20)
+    title_snapshot = models.CharField(max_length=200, blank=True, default='')
+    file_url_snapshot = models.CharField(max_length=500)
+    mime_type_snapshot = models.CharField(max_length=100, blank=True, default='')
+    file_size_bytes_snapshot = models.PositiveBigIntegerField(default=0)
+    duration_seconds_snapshot = models.PositiveIntegerField(null=True, blank=True)
+    max_plays_snapshot = models.PositiveSmallIntegerField(default=0)
+    display_order = models.PositiveIntegerField(default=1)
+    frozen_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['display_order', 'id']
+        indexes = [
+            models.Index(
+                fields=['revision', 'item'],
+                name='idx_assasset_rev_item',
+            ),
+            models.Index(
+                fields=['revision', 'stimulus'],
+                name='idx_assasset_rev_stim',
+            ),
+        ]
+
+    def _ensure_revision_mutable(self):
+        if self.revision_id:
+            status = (
+                AssessmentRevision.objects
+                .filter(pk=self.revision_id)
+                .values_list('status', flat=True)
+                .first()
+            )
+            if status in {
+                AssessmentRevision.Status.PUBLISHED,
+                AssessmentRevision.Status.RETIRED,
+            }:
+                raise ValidationError(
+                    'Snapshot aset tidak boleh dibuat, diubah, atau dihapus setelah revision dipublish.'
+                )
+
+    def save(self, *args, **kwargs):
+        self._ensure_revision_mutable()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self._ensure_revision_mutable()
+        return super().delete(*args, **kwargs)
+
+    def __str__(self):
+        return f'{self.revision} - Asset {self.asset_type_snapshot} #{self.pk}'

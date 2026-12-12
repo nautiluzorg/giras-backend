@@ -1,5 +1,15 @@
 from django.urls import path
 
+from .b2c_subscription_views import (
+    AdminB2CPlanDetailAPIView,
+    AdminB2CPlanListCreateAPIView,
+    AdminUserSubscriptionActivateAPIView,
+    AdminUserSubscriptionListAPIView,
+    MyUserSubscriptionCancelAPIView,
+    MyUserSubscriptionConfirmTransferAPIView,
+    MyUserSubscriptionListCreateAPIView,
+    PublicB2CPlanListAPIView,
+)
 from .subscription_views import (
     AdminOrgSubscriptionDetailAPIView,
     AdminOrgSubscriptionListCreateAPIView,
@@ -108,5 +118,46 @@ urlpatterns = [
         'admin/org-subscriptions/<int:sub_id>/',
         AdminOrgSubscriptionDetailAPIView.as_view(),
         name='billing-admin-org-subscription-detail',
+    ),
+    # B2C Periodic Subscriptions (Task 4.5)
+    path(
+        'b2c-plans/',
+        PublicB2CPlanListAPIView.as_view(),
+        name='billing-b2c-plan-list',
+    ),
+    path(
+        'my-subscriptions/',
+        MyUserSubscriptionListCreateAPIView.as_view(),
+        name='billing-my-subscription-list-create',
+    ),
+    path(
+        'my-subscriptions/<str:invoice_number>/confirm-transfer/',
+        MyUserSubscriptionConfirmTransferAPIView.as_view(),
+        name='billing-my-subscription-confirm-transfer',
+    ),
+    path(
+        'my-subscriptions/<str:invoice_number>/cancel/',
+        MyUserSubscriptionCancelAPIView.as_view(),
+        name='billing-my-subscription-cancel',
+    ),
+    path(
+        'admin/b2c-plans/',
+        AdminB2CPlanListCreateAPIView.as_view(),
+        name='billing-admin-b2c-plan-list-create',
+    ),
+    path(
+        'admin/b2c-plans/<int:plan_id>/',
+        AdminB2CPlanDetailAPIView.as_view(),
+        name='billing-admin-b2c-plan-detail',
+    ),
+    path(
+        'admin/user-subscriptions/',
+        AdminUserSubscriptionListAPIView.as_view(),
+        name='billing-admin-user-subscription-list',
+    ),
+    path(
+        'admin/user-subscriptions/<str:invoice_number>/activate/',
+        AdminUserSubscriptionActivateAPIView.as_view(),
+        name='billing-admin-user-subscription-activate',
     ),
 ]

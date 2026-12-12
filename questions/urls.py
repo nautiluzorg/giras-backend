@@ -1,5 +1,9 @@
 from django.urls import path
 
+from .asset_views import (
+    QuestionAssetDetailAPIView,
+    QuestionAssetListCreateAPIView,
+)
 from .issue_views import (
     QuestionIssueReportDetailAPIView,
     QuestionIssueReportListCreateAPIView,
@@ -242,6 +246,16 @@ urlpatterns = [
         'questions/media/upload/',
         QuestionMediaUploadAPIView.as_view(),
         name='question-media-upload',
+    ),
+    path(
+        'questions/assets/',
+        QuestionAssetListCreateAPIView.as_view(),
+        name='question-asset-list-create',
+    ),
+    path(
+        'questions/assets/<int:asset_id>/',
+        QuestionAssetDetailAPIView.as_view(),
+        name='question-asset-detail',
     ),
     path(
         'questions/issues/',

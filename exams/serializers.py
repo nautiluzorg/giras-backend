@@ -1,6 +1,7 @@
 from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
+from attempts.scaling_service import validate_scaling_config
 from organizations.models import ClassGroup
 
 from .models import AssessmentRevision, AssessmentSectionSnapshot, Exam, ExamSession
@@ -45,6 +46,10 @@ class ExamSerializer(serializers.ModelSerializer):
         source='get_assessment_status_display',
         read_only=True,
     )
+    navigation_mode_label = serializers.CharField(
+        source='get_navigation_mode_display',
+        read_only=True,
+    )
     effective_disclaimer = serializers.CharField(
         source='get_effective_disclaimer',
         read_only=True,
@@ -63,6 +68,7 @@ class ExamSerializer(serializers.ModelSerializer):
             'id',
             'title',
             'description',
+            'instructions',
             'organization',
             'visibility',
             'category',
@@ -98,10 +104,19 @@ class ExamSerializer(serializers.ModelSerializer):
             'assessment_status_label',
             'disclaimer_text',
             'effective_disclaimer',
+            'navigation_mode',
+            'navigation_mode_label',
+            'scaling_config',
         ]
 
     def get_requires_token(self, obj: Exam) -> bool:
         return bool((obj.access_token or '').strip())
+
+    def validate_scaling_config(self, value):
+        try:
+            return validate_scaling_config(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
 
 
 class PublishRevisionSectionInputSerializer(serializers.Serializer):

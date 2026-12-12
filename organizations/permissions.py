@@ -8,23 +8,41 @@ ORG_ADMIN_ROLES = (OrganizationMember.Role.ORG_ADMIN,)
 ORG_TEACHING_ROLES = (
     OrganizationMember.Role.ORG_ADMIN,
     OrganizationMember.Role.TEACHER,
+    OrganizationMember.Role.TRAINER,
+)
+ORG_HR_ROLES = (
+    OrganizationMember.Role.ORG_ADMIN,
+    OrganizationMember.Role.PRINCIPAL,
+    OrganizationMember.Role.HR_RECRUITER,
+)
+ORG_TRAINER_ROLES = (
+    OrganizationMember.Role.ORG_ADMIN,
+    OrganizationMember.Role.PRINCIPAL,
+    OrganizationMember.Role.TEACHER,
+    OrganizationMember.Role.TRAINER,
 )
 ORG_REPORTING_ROLES = (
     OrganizationMember.Role.ORG_ADMIN,
     OrganizationMember.Role.PRINCIPAL,
     OrganizationMember.Role.TEACHER,
+    OrganizationMember.Role.HR_RECRUITER,
+    OrganizationMember.Role.TRAINER,
 )
 ORG_STAFF_ROLES = (
     OrganizationMember.Role.ORG_ADMIN,
     OrganizationMember.Role.PRINCIPAL,
     OrganizationMember.Role.TEACHER,
     OrganizationMember.Role.PROCTOR,
+    OrganizationMember.Role.HR_RECRUITER,
+    OrganizationMember.Role.TRAINER,
 )
 ORG_ALL_ROLES = (
     OrganizationMember.Role.ORG_ADMIN,
     OrganizationMember.Role.PRINCIPAL,
     OrganizationMember.Role.TEACHER,
     OrganizationMember.Role.PROCTOR,
+    OrganizationMember.Role.HR_RECRUITER,
+    OrganizationMember.Role.TRAINER,
     OrganizationMember.Role.STUDENT,
 )
 
@@ -109,6 +127,14 @@ class IsOrgTeachingStaff(_BaseOrgRolePermission):
 
 class IsOrgReportingRole(_BaseOrgRolePermission):
     allowed_roles = ORG_REPORTING_ROLES
+
+
+class IsOrgHRStaff(_BaseOrgRolePermission):
+    allowed_roles = ORG_HR_ROLES
+
+
+class IsOrgTrainerStaff(_BaseOrgRolePermission):
+    allowed_roles = ORG_TRAINER_ROLES
 
 
 class IsOrgAdmin(_BaseOrgRolePermission):

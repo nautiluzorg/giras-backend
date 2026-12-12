@@ -5,6 +5,7 @@ from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
 
+from profiling.services import serialize_option_dimension_weights
 from questions.models import ContentVisibility, Question, QuestionVersion
 from questions.services.tenant import (
     filter_accessible_question_versions,
@@ -12,6 +13,7 @@ from questions.services.tenant import (
 )
 
 from .models import (
+    AssessmentAssetSnapshot,
     AssessmentBlueprint,
     AssessmentItemSnapshot,
     AssessmentOptionSnapshot,
@@ -64,6 +66,8 @@ def _default_scoring_rule(version: QuestionVersion, options: list, section=None)
         return 'SINGLE_CORRECT'
     if version.question_type == Question.QuestionType.MULTIPLE_CHOICE:
         return 'MULTI_SELECT'
+    if version.question_type == Question.QuestionType.MATCHING:
+        return 'MATCHING_PARTIAL'
     if version.question_type == Question.QuestionType.SHORT_ANSWER and version.expected_answer_text:
         return 'EXACT_TEXT'
     if version.question_type == Question.QuestionType.NUMERICAL and version.expected_answer_text:
@@ -134,7 +138,7 @@ def _validate_question_version_for_publish(version: QuestionVersion) -> list:
                 f'QuestionVersion #{version.pk} bertipe TRUE_FALSE harus memiliki tepat 2 opsi.'
             )
 
-        if _has_weighted_options(options):
+        if _has_weighted_options(options) or any(opt.dimension_weights.exists() for opt in options):
             return options
 
         correct_count = sum(1 for option in options if option.is_correct)
@@ -148,6 +152,16 @@ def _validate_question_version_for_publish(version: QuestionVersion) -> list:
         if version.question_type == Question.QuestionType.MULTIPLE_CHOICE and correct_count < 1:
             raise AssessmentPublishError(
                 f'QuestionVersion #{version.pk} harus memiliki minimal satu kunci jawaban benar.'
+            )
+
+    if version.question_type == Question.QuestionType.MATCHING:
+        if len(options) < 2:
+            raise AssessmentPublishError(
+                f'QuestionVersion #{version.pk} bertipe MATCHING minimal memiliki 2 pasangan.'
+            )
+        if any(not (option.match_target or '').strip() for option in options):
+            raise AssessmentPublishError(
+                f'QuestionVersion #{version.pk} bertipe MATCHING wajib memiliki match_target di setiap pasangan.'
             )
 
     return options
@@ -231,7 +245,7 @@ def _parse_item_specs(item_specs):
             pk__in=version_ids_to_fetch
         )
         .select_related('stimulus')
-        .prefetch_related('options')
+        .prefetch_related('options__dimension_weights__dimension', 'assets', 'stimulus__assets')
     }
 
     missing_ids = [vid for vid in version_ids_to_fetch if vid not in versions_by_id]
@@ -316,13 +330,32 @@ def _freeze_stimulus(locked_revision, version: QuestionVersion, cache: dict):
     if stimulus is None:
         return None
     if stimulus.pk not in cache:
-        cache[stimulus.pk] = AssessmentStimulusSnapshot.objects.create(
+        stimulus_snapshot = AssessmentStimulusSnapshot.objects.create(
             revision=locked_revision,
             source_stimulus=stimulus,
             title_snapshot=stimulus.title,
             content_snapshot=stimulus.content,
             media_url_snapshot=stimulus.media_url,
         )
+        stim_assets = list(stimulus.assets.all().order_by('display_order', 'id'))
+        if stim_assets:
+            AssessmentAssetSnapshot.objects.bulk_create([
+                AssessmentAssetSnapshot(
+                    revision=locked_revision,
+                    stimulus=stimulus_snapshot,
+                    source_asset=asset,
+                    asset_type_snapshot=asset.asset_type,
+                    title_snapshot=asset.title,
+                    file_url_snapshot=asset.file_url,
+                    mime_type_snapshot=asset.mime_type,
+                    file_size_bytes_snapshot=asset.file_size_bytes,
+                    duration_seconds_snapshot=asset.duration_seconds,
+                    max_plays_snapshot=asset.max_plays,
+                    display_order=asset.display_order,
+                )
+                for asset in stim_assets
+            ])
+        cache[stimulus.pk] = stimulus_snapshot
     return cache[stimulus.pk]
 
 
@@ -395,13 +428,33 @@ def publish_assessment_revision(
                     item=item_snapshot,
                     source_option=option,
                     option_text_snapshot=option.option_text,
+                    match_target_snapshot=option.match_target,
                     media_url_snapshot=option.media_url,
                     option_order=option.order,
                     is_correct_snapshot=option.is_correct,
                     option_score_snapshot=option.option_score,
+                    dimension_weights_snapshot=serialize_option_dimension_weights(option),
                 )
                 for option in options
             ])
+            version_assets = list(version.assets.all().order_by('display_order', 'id'))
+            if version_assets:
+                AssessmentAssetSnapshot.objects.bulk_create([
+                    AssessmentAssetSnapshot(
+                        revision=locked_revision,
+                        item=item_snapshot,
+                        source_asset=asset,
+                        asset_type_snapshot=asset.asset_type,
+                        title_snapshot=asset.title,
+                        file_url_snapshot=asset.file_url,
+                        mime_type_snapshot=asset.mime_type,
+                        file_size_bytes_snapshot=asset.file_size_bytes,
+                        duration_seconds_snapshot=asset.duration_seconds,
+                        max_plays_snapshot=asset.max_plays,
+                        display_order=asset.display_order,
+                    )
+                    for asset in version_assets
+                ])
     else:
         existing_items = list(
             locked_revision.items
@@ -435,7 +488,18 @@ def publish_assessment_revision(
 
     locked_revision.status = AssessmentRevision.Status.PUBLISHED
     locked_revision.published_at = timezone.now()
-    locked_revision.save(update_fields=['status', 'published_at'])
+    locked_revision.instructions_snapshot = locked_exam.instructions or ''
+    locked_revision.navigation_mode_snapshot = locked_exam.navigation_mode
+    locked_revision.scaling_config_snapshot = locked_exam.scaling_config or {}
+    locked_revision.save(
+        update_fields=[
+            'status',
+            'published_at',
+            'instructions_snapshot',
+            'navigation_mode_snapshot',
+            'scaling_config_snapshot',
+        ]
+    )
     return locked_revision
 
 
@@ -567,13 +631,33 @@ def create_draft_revision_from_blueprint(
                     item=item_snapshot,
                     source_option=option,
                     option_text_snapshot=option.option_text,
+                    match_target_snapshot=option.match_target,
                     media_url_snapshot=option.media_url,
                     option_order=option.order,
                     is_correct_snapshot=option.is_correct,
                     option_score_snapshot=option.option_score,
+                    dimension_weights_snapshot=serialize_option_dimension_weights(option),
                 )
                 for option in options
             ])
+            version_assets = list(version.assets.all().order_by('display_order', 'id'))
+            if version_assets:
+                AssessmentAssetSnapshot.objects.bulk_create([
+                    AssessmentAssetSnapshot(
+                        revision=revision,
+                        item=item_snapshot,
+                        source_asset=asset,
+                        asset_type_snapshot=asset.asset_type,
+                        title_snapshot=asset.title,
+                        file_url_snapshot=asset.file_url,
+                        mime_type_snapshot=asset.mime_type,
+                        file_size_bytes_snapshot=asset.file_size_bytes,
+                        duration_seconds_snapshot=asset.duration_seconds,
+                        max_plays_snapshot=asset.max_plays,
+                        display_order=asset.display_order,
+                    )
+                    for asset in version_assets
+                ])
             used_question_ids.add(version.question_id)
             question_order += 1
 

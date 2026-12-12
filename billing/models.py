@@ -406,3 +406,122 @@ class OrganizationSubscription(models.Model):
 
     def __str__(self):
         return f'{self.organization.code} -> {self.plan.code} ({self.status})'
+
+
+class B2CSubscriptionPlan(models.Model):
+    """Periodic B2C subscription plan granting access to public packages/categories."""
+
+    class BillingCycle(models.TextChoices):
+        MONTHLY = 'MONTHLY', 'Bulanan (30 Hari)'
+        QUARTERLY = 'QUARTERLY', 'Triwulan (90 Hari)'
+        SEMESTER = 'SEMESTER', 'Semester (180 Hari)'
+        ANNUAL = 'ANNUAL', 'Tahunan (365 Hari)'
+
+    code = models.CharField(max_length=50, unique=True)
+    slug = models.SlugField(max_length=80, unique=True)
+    name = models.CharField(max_length=160)
+    description = models.TextField(blank=True, default='')
+    billing_cycle = models.CharField(
+        max_length=20,
+        choices=BillingCycle.choices,
+        default=BillingCycle.MONTHLY,
+    )
+    duration_days = models.PositiveIntegerField(default=30)
+    price_idr = models.PositiveIntegerField(default=0)
+    original_price_idr = models.PositiveIntegerField(null=True, blank=True)
+    highlights = models.JSONField(default=list, blank=True)
+    includes_all_public_packages = models.BooleanField(
+        default=False,
+        help_text='Jika aktif, pelanggan mendapat akses ke seluruh ujian/paket publik B2C.',
+    )
+    included_packages = models.ManyToManyField(
+        TryoutPackage,
+        blank=True,
+        related_name='b2c_plans',
+    )
+    included_categories = models.ManyToManyField(
+        'questions.AssessmentCategory',
+        blank=True,
+        related_name='b2c_plans',
+    )
+    is_active = models.BooleanField(default=True)
+    is_featured = models.BooleanField(default=False)
+    display_order = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['display_order', 'price_idr', 'name']
+
+    def __str__(self):
+        return f'{self.name} ({self.billing_cycle}) - Rp{self.price_idr:,}'
+
+
+class UserSubscription(models.Model):
+    """Individual B2C user subscription instance with periodic validity window."""
+
+    class Status(models.TextChoices):
+        PENDING_PAYMENT = 'PENDING_PAYMENT', 'Menunggu Pembayaran'
+        ACTIVE = 'ACTIVE', 'Aktif'
+        EXPIRED = 'EXPIRED', 'Kedaluwarsa'
+        CANCELLED = 'CANCELLED', 'Dibatalkan'
+
+    invoice_number = models.CharField(max_length=40, unique=True)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='b2c_subscriptions',
+    )
+    plan = models.ForeignKey(
+        B2CSubscriptionPlan,
+        on_delete=models.PROTECT,
+        related_name='user_subscriptions',
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING_PAYMENT,
+    )
+    total_idr = models.PositiveIntegerField(default=0)
+    payment_provider = models.CharField(
+        max_length=20,
+        choices=Order.PaymentProvider.choices,
+        default=Order.PaymentProvider.MANUAL,
+    )
+    payment_reference = models.CharField(max_length=120, blank=True, default='')
+    customer_note = models.TextField(blank=True, default='')
+    admin_note = models.TextField(blank=True, default='')
+    starts_at = models.DateTimeField(null=True, blank=True)
+    ends_at = models.DateTimeField(null=True, blank=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='approved_user_subscriptions',
+        null=True,
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(
+                fields=['user', 'status', 'ends_at'],
+                name='idx_usersub_user_status_ends',
+            ),
+        ]
+
+    def is_currently_active(self, now=None) -> bool:
+        now = now or timezone.now()
+        if self.status != self.Status.ACTIVE:
+            return False
+        if self.starts_at and now < self.starts_at:
+            return False
+        if self.ends_at and now > self.ends_at:
+            return False
+        return True
+
+    def __str__(self):
+        return f'{self.invoice_number} ({self.user_id} -> {self.plan.code}: {self.status})'

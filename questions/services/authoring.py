@@ -1,6 +1,12 @@
 from django.db import transaction
 from django.db.models import Max
 
+from profiling.services import (
+    ProfilingValidationError,
+    clone_version_dimension_weights,
+    sync_option_dimension_weights,
+)
+
 from ..models import (
     AssessmentCategory,
     CognitiveLevel,
@@ -11,6 +17,7 @@ from ..models import (
     LearningIndicator,
     LearningObjective,
     Question,
+    QuestionAsset,
     QuestionAuditLog,
     QuestionBank,
     QuestionBankItem,
@@ -194,10 +201,11 @@ def create_manual_question(
     )
     for field_name, items in m2m_metadata.items():
         getattr(version, field_name).set(items)
-    QuestionVersionOption.objects.bulk_create([
+    created_options = QuestionVersionOption.objects.bulk_create([
         QuestionVersionOption(
             version=version,
             option_text=opt['option_text'],
+            match_target=opt.get('match_target', '') or '',
             media_url=opt.get('media_url', '') or '',
             order=opt['order'],
             is_correct=opt['is_correct'],
@@ -205,6 +213,14 @@ def create_manual_question(
         )
         for opt in normalized['options']
     ])
+    try:
+        sync_option_dimension_weights(
+            created_options,
+            normalized['options'],
+            organization_id=question.organization_id,
+        )
+    except ProfilingValidationError as exc:
+        raise QuestionAuthoringError(str(exc)) from exc
 
     QuestionStatusHistory.objects.create(
         version=version,
@@ -247,6 +263,7 @@ def update_question_version(
     existing_options = [
         {
             'option_text': opt.option_text,
+            'match_target': opt.match_target,
             'media_url': opt.media_url,
             'is_correct': opt.is_correct,
             'option_score': opt.option_score,
@@ -310,10 +327,11 @@ def update_question_version(
                 'Opsi tidak dapat diubah karena versi ini sudah direferensikan snapshot.'
             )
         locked.options.all().delete()
-        QuestionVersionOption.objects.bulk_create([
+        created_options = QuestionVersionOption.objects.bulk_create([
             QuestionVersionOption(
                 version=locked,
                 option_text=opt['option_text'],
+                match_target=opt.get('match_target', '') or '',
                 media_url=opt.get('media_url', '') or '',
                 order=opt['order'],
                 is_correct=opt['is_correct'],
@@ -321,6 +339,14 @@ def update_question_version(
             )
             for opt in normalized['options']
         ])
+        try:
+            sync_option_dimension_weights(
+                created_options,
+                normalized['options'],
+                organization_id=locked.question.organization_id,
+            )
+        except ProfilingValidationError as exc:
+            raise QuestionAuthoringError(str(exc)) from exc
 
     QuestionAuditLog.objects.create(
         question=locked.question,
@@ -345,7 +371,14 @@ def create_new_question_version(
     if source_version is None:
         base = (
             locked_question.versions
-            .prefetch_related('options', 'competencies', 'learning_objectives', 'learning_indicators', 'tags')
+            .prefetch_related(
+                'options__dimension_weights',
+                'assets',
+                'competencies',
+                'learning_objectives',
+                'learning_indicators',
+                'tags',
+            )
             .order_by('-version_number')
             .first()
         )
@@ -354,7 +387,14 @@ def create_new_question_version(
             raise QuestionAuthoringError('source_version bukan milik question ini.')
         base = (
             QuestionVersion.objects
-            .prefetch_related('options', 'competencies', 'learning_objectives', 'learning_indicators', 'tags')
+            .prefetch_related(
+                'options__dimension_weights',
+                'assets',
+                'competencies',
+                'learning_objectives',
+                'learning_indicators',
+                'tags',
+            )
             .get(pk=source_version.pk)
         )
 
@@ -396,17 +436,43 @@ def create_new_question_version(
     new_version.learning_indicators.set(base.learning_indicators.all())
     new_version.tags.set(base.tags.all())
 
-    QuestionVersionOption.objects.bulk_create([
+    source_options = list(base.options.all().order_by('order'))
+    cloned_options = QuestionVersionOption.objects.bulk_create([
         QuestionVersionOption(
             version=new_version,
             option_text=opt.option_text,
+            match_target=opt.match_target,
             media_url=opt.media_url,
             order=opt.order,
             is_correct=opt.is_correct,
             option_score=opt.option_score,
         )
-        for opt in base.options.all().order_by('order')
+        for opt in source_options
     ])
+    clone_version_dimension_weights(source_options, cloned_options)
+
+    base_assets = list(base.assets.all().order_by('display_order', 'id'))
+    if base_assets:
+        QuestionAsset.objects.bulk_create([
+            QuestionAsset(
+                organization=asset.organization,
+                visibility=asset.visibility,
+                question_version=new_version,
+                asset_type=asset.asset_type,
+                title=asset.title,
+                file_url=asset.file_url,
+                storage_path=asset.storage_path,
+                mime_type=asset.mime_type,
+                file_size_bytes=asset.file_size_bytes,
+                duration_seconds=asset.duration_seconds,
+                max_plays=asset.max_plays,
+                display_order=asset.display_order,
+                rights_owner=asset.rights_owner,
+                license_type=asset.license_type,
+                uploaded_by=author or asset.uploaded_by,
+            )
+            for asset in base_assets
+        ])
 
     QuestionStatusHistory.objects.create(
         version=new_version,

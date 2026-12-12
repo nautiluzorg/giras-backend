@@ -100,6 +100,8 @@ class OrganizationMember(models.Model):
         PRINCIPAL = 'PRINCIPAL', 'Kepala Sekolah / Pimpinan'
         TEACHER = 'TEACHER', 'Guru / Tutor'
         PROCTOR = 'PROCTOR', 'Pengawas Ujian'
+        HR_RECRUITER = 'HR_RECRUITER', 'HR / Recruiter'
+        TRAINER = 'TRAINER', 'Instruktur / Trainer'
         STUDENT = 'STUDENT', 'Siswa / Peserta'
 
     organization = models.ForeignKey(
@@ -282,3 +284,123 @@ class ClassGroupMember(models.Model):
 
     def __str__(self):
         return f'{self.class_group.code} -> {self.member.user.username}'
+
+
+class OrganizationAPIKey(models.Model):
+    """Scoped, hashed API key for organization third-party HRIS/LMS integrations."""
+
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name='api_keys',
+    )
+    name = models.CharField(max_length=120)
+    key_prefix = models.CharField(max_length=24, db_index=True)
+    key_hash = models.CharField(max_length=64, unique=True)
+    scopes = models.JSONField(default=list, blank=True)
+    is_active = models.BooleanField(default=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    created_by = models.ForeignKey(
+        django_settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='created_org_api_keys',
+        null=True,
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(
+                fields=['organization', 'is_active'],
+                name='idx_org_apikey_org_active',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.organization.code} APIKey {self.key_prefix}*** ({self.name})'
+
+
+class OrganizationWebhookEndpoint(models.Model):
+    """HTTPS-only signed outbound webhook endpoint for organization integrations."""
+
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name='webhook_endpoints',
+    )
+    name = models.CharField(max_length=120)
+    target_url = models.URLField(max_length=500)
+    signing_secret = models.CharField(max_length=128)
+    events = models.JSONField(default=list, blank=True)
+    is_active = models.BooleanField(default=True)
+    last_delivered_at = models.DateTimeField(null=True, blank=True)
+    last_status_code = models.PositiveSmallIntegerField(null=True, blank=True)
+    created_by = models.ForeignKey(
+        django_settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='created_org_webhooks',
+        null=True,
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(
+                fields=['organization', 'is_active'],
+                name='idx_org_webhook_org_active',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.organization.code} Webhook: {self.name}'
+
+
+class WebhookDeliveryLog(models.Model):
+    """Audit trail of signed outbound webhook deliveries per organization endpoint."""
+
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'Menunggu'
+        SUCCESS = 'SUCCESS', 'Berhasil'
+        FAILED = 'FAILED', 'Gagal'
+
+    endpoint = models.ForeignKey(
+        OrganizationWebhookEndpoint,
+        on_delete=models.CASCADE,
+        related_name='deliveries',
+    )
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name='webhook_deliveries',
+    )
+    event_type = models.CharField(max_length=60)
+    payload = models.JSONField(default=dict)
+    signature = models.CharField(max_length=128, blank=True, default='')
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    http_status_code = models.PositiveSmallIntegerField(null=True, blank=True)
+    response_excerpt = models.TextField(blank=True, default='')
+    error_message = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(
+                fields=['endpoint', '-created_at'],
+                name='idx_webhook_delivery_ep_time',
+            ),
+        ]
+
+    def __str__(self):
+        return f'WebhookDelivery #{self.pk} ({self.event_type} -> {self.status})'

@@ -12,11 +12,33 @@ from attempts.org_proctor_views import (
 )
 from attempts.org_report_views import (
     OrgAcademicReportOverviewAPIView,
+    OrgExamScoreDistributionAPIView,
     OrgRankingAPIView,
     OrgSessionExportCSVAPIView,
     OrgStudentReportAPIView,
 )
 from billing.subscription_views import OrgSubscriptionStatusAPIView
+from corporate.invitation_views import (
+    OrgInvitationResendAPIView,
+    OrgInvitationRevokeAPIView,
+    OrgRequisitionInvitationListCreateAPIView,
+)
+from corporate.report_views import (
+    OrgRequisitionCompetencyTargetDetailAPIView,
+    OrgRequisitionCompetencyTargetListCreateAPIView,
+    OrgRequisitionHRReportAPIView,
+    OrgRequisitionHRReportExportCSVAPIView,
+)
+from corporate.views import (
+    OrgCandidateBulkImportAPIView,
+    OrgCandidateDetailAPIView,
+    OrgCandidateImportTemplateAPIView,
+    OrgCandidateListCreateAPIView,
+    OrgJobRequisitionDetailAPIView,
+    OrgJobRequisitionListCreateAPIView,
+    OrgRecruitmentStageDetailAPIView,
+    OrgRecruitmentStageListCreateAPIView,
+)
 from exams.org_views import (
     OrgExamDetailAPIView,
     OrgExamListCreateAPIView,
@@ -25,6 +47,16 @@ from exams.org_views import (
     OrgExamSessionListCreateAPIView,
     OrgMySessionsAPIView,
     OrgPublishAssessmentRevisionAPIView,
+)
+from profiling.views import (
+    OrgDimensionBandDetailAPIView,
+    OrgDimensionBandListCreateAPIView,
+    OrgDimensionDetailAPIView,
+    OrgDimensionListCreateAPIView,
+)
+from questions.asset_views import (
+    OrgQuestionAssetDetailAPIView,
+    OrgQuestionAssetListCreateAPIView,
 )
 from questions.org_views import (
     OrgQuestionBankDetailAPIView,
@@ -40,7 +72,31 @@ from questions.org_views import (
     OrgQuestionVersionBranchAPIView,
     OrgQuestionVersionDetailAPIView,
 )
+from training.certificate_views import (
+    OrgCertificateRevokeAPIView,
+    OrgMyCertificatesAPIView,
+    OrgTrainingAnalyticsAPIView,
+    OrgTrainingAnalyticsExportCSVAPIView,
+    OrgTrainingCertificateListCreateAPIView,
+)
+from training.views import (
+    OrgMyTrainingsAPIView,
+    OrgTrainingEnrollmentDetailAPIView,
+    OrgTrainingEnrollmentListCreateAPIView,
+    OrgTrainingModuleDetailAPIView,
+    OrgTrainingModuleListCreateAPIView,
+    OrgTrainingProgramDetailAPIView,
+    OrgTrainingProgramListCreateAPIView,
+)
 
+from .integration_views import (
+    OrgAPIKeyListCreateAPIView,
+    OrgAPIKeyRevokeAPIView,
+    OrgWebhookDeliveryListAPIView,
+    OrgWebhookDetailAPIView,
+    OrgWebhookListCreateAPIView,
+    OrgWebhookTestPingAPIView,
+)
 from .views import (
     ClassGroupDetailAPIView,
     ClassGroupListCreateAPIView,
@@ -139,6 +195,16 @@ urlpatterns = [
         name='org-stimulus-detail',
     ),
     path(
+        '<int:org_id>/assets/',
+        OrgQuestionAssetListCreateAPIView.as_view(),
+        name='org-question-asset-list-create',
+    ),
+    path(
+        '<int:org_id>/assets/<int:asset_id>/',
+        OrgQuestionAssetDetailAPIView.as_view(),
+        name='org-question-asset-detail',
+    ),
+    path(
         '<int:org_id>/questions/',
         OrgQuestionListCreateAPIView.as_view(),
         name='org-question-list-create',
@@ -188,6 +254,11 @@ urlpatterns = [
         '<int:org_id>/exams/<int:exam_id>/',
         OrgExamDetailAPIView.as_view(),
         name='org-exam-detail',
+    ),
+    path(
+        '<int:org_id>/exams/<int:exam_id>/score-distribution/',
+        OrgExamScoreDistributionAPIView.as_view(),
+        name='org-exam-score-distribution',
     ),
     path(
         '<int:org_id>/exams/<int:exam_id>/revisions/',
@@ -272,5 +343,197 @@ urlpatterns = [
         '<int:org_id>/subscription/',
         OrgSubscriptionStatusAPIView.as_view(),
         name='org-subscription-status',
+    ),
+    # Corporate Recruitment: Requisitions, Stages & Candidates (Task 3.1)
+    path(
+        '<int:org_id>/requisitions/',
+        OrgJobRequisitionListCreateAPIView.as_view(),
+        name='org-requisition-list-create',
+    ),
+    path(
+        '<int:org_id>/requisitions/<int:req_id>/',
+        OrgJobRequisitionDetailAPIView.as_view(),
+        name='org-requisition-detail',
+    ),
+    path(
+        '<int:org_id>/requisitions/<int:req_id>/stages/',
+        OrgRecruitmentStageListCreateAPIView.as_view(),
+        name='org-requisition-stage-list-create',
+    ),
+    path(
+        '<int:org_id>/requisitions/<int:req_id>/stages/<int:stage_id>/',
+        OrgRecruitmentStageDetailAPIView.as_view(),
+        name='org-requisition-stage-detail',
+    ),
+    path(
+        '<int:org_id>/requisitions/<int:req_id>/candidates/',
+        OrgCandidateListCreateAPIView.as_view(),
+        name='org-requisition-candidate-list-create',
+    ),
+    path(
+        '<int:org_id>/requisitions/<int:req_id>/candidates/import-template/',
+        OrgCandidateImportTemplateAPIView.as_view(),
+        name='org-requisition-candidate-import-template',
+    ),
+    path(
+        '<int:org_id>/requisitions/<int:req_id>/candidates/import/',
+        OrgCandidateBulkImportAPIView.as_view(),
+        name='org-requisition-candidate-bulk-import',
+    ),
+    path(
+        '<int:org_id>/requisitions/<int:req_id>/candidates/<int:candidate_id>/',
+        OrgCandidateDetailAPIView.as_view(),
+        name='org-requisition-candidate-detail',
+    ),
+    # Corporate Private Assessment Invitations (Task 3.2)
+    path(
+        '<int:org_id>/requisitions/<int:req_id>/invitations/',
+        OrgRequisitionInvitationListCreateAPIView.as_view(),
+        name='org-requisition-invitation-list-create',
+    ),
+    path(
+        '<int:org_id>/invitations/<int:inv_id>/revoke/',
+        OrgInvitationRevokeAPIView.as_view(),
+        name='org-invitation-revoke',
+    ),
+    path(
+        '<int:org_id>/invitations/<int:inv_id>/resend/',
+        OrgInvitationResendAPIView.as_view(),
+        name='org-invitation-resend',
+    ),
+    # Corporate Competency Framework & HR Reports (Task 3.3)
+    path(
+        '<int:org_id>/requisitions/<int:req_id>/competencies/',
+        OrgRequisitionCompetencyTargetListCreateAPIView.as_view(),
+        name='org-requisition-competency-list-create',
+    ),
+    path(
+        '<int:org_id>/requisitions/<int:req_id>/competencies/<int:target_id>/',
+        OrgRequisitionCompetencyTargetDetailAPIView.as_view(),
+        name='org-requisition-competency-detail',
+    ),
+    path(
+        '<int:org_id>/requisitions/<int:req_id>/hr-report/',
+        OrgRequisitionHRReportAPIView.as_view(),
+        name='org-requisition-hr-report',
+    ),
+    path(
+        '<int:org_id>/requisitions/<int:req_id>/hr-report/export-csv/',
+        OrgRequisitionHRReportExportCSVAPIView.as_view(),
+        name='org-requisition-hr-report-export-csv',
+    ),
+    # Training & Course Programs, Modules, Enrollments & My-Trainings (Task 3.4)
+    path(
+        '<int:org_id>/trainings/',
+        OrgTrainingProgramListCreateAPIView.as_view(),
+        name='org-training-list-create',
+    ),
+    path(
+        '<int:org_id>/trainings/<int:program_id>/',
+        OrgTrainingProgramDetailAPIView.as_view(),
+        name='org-training-detail',
+    ),
+    path(
+        '<int:org_id>/trainings/<int:program_id>/modules/',
+        OrgTrainingModuleListCreateAPIView.as_view(),
+        name='org-training-module-list-create',
+    ),
+    path(
+        '<int:org_id>/trainings/<int:program_id>/modules/<int:module_id>/',
+        OrgTrainingModuleDetailAPIView.as_view(),
+        name='org-training-module-detail',
+    ),
+    path(
+        '<int:org_id>/trainings/<int:program_id>/enrollments/',
+        OrgTrainingEnrollmentListCreateAPIView.as_view(),
+        name='org-training-enrollment-list-create',
+    ),
+    path(
+        '<int:org_id>/trainings/<int:program_id>/enrollments/<int:enrollment_id>/',
+        OrgTrainingEnrollmentDetailAPIView.as_view(),
+        name='org-training-enrollment-detail',
+    ),
+    path(
+        '<int:org_id>/my-trainings/',
+        OrgMyTrainingsAPIView.as_view(),
+        name='org-my-trainings',
+    ),
+    # Training Learning Gain Analytics & Internal Certificates (Task 3.5)
+    path(
+        '<int:org_id>/trainings/<int:program_id>/analytics/',
+        OrgTrainingAnalyticsAPIView.as_view(),
+        name='org-training-analytics',
+    ),
+    path(
+        '<int:org_id>/trainings/<int:program_id>/analytics/export-csv/',
+        OrgTrainingAnalyticsExportCSVAPIView.as_view(),
+        name='org-training-analytics-export-csv',
+    ),
+    path(
+        '<int:org_id>/trainings/<int:program_id>/certificates/',
+        OrgTrainingCertificateListCreateAPIView.as_view(),
+        name='org-training-certificate-list-create',
+    ),
+    path(
+        '<int:org_id>/certificates/<int:cert_id>/revoke/',
+        OrgCertificateRevokeAPIView.as_view(),
+        name='org-training-certificate-revoke',
+    ),
+    path(
+        '<int:org_id>/my-certificates/',
+        OrgMyCertificatesAPIView.as_view(),
+        name='org-my-certificates',
+    ),
+    # Organization Multi-Dimensional Profiling (Task 4.3)
+    path(
+        '<int:org_id>/profiling/dimensions/',
+        OrgDimensionListCreateAPIView.as_view(),
+        name='org-profiling-dimension-list-create',
+    ),
+    path(
+        '<int:org_id>/profiling/dimensions/<int:dimension_id>/',
+        OrgDimensionDetailAPIView.as_view(),
+        name='org-profiling-dimension-detail',
+    ),
+    path(
+        '<int:org_id>/profiling/dimensions/<int:dimension_id>/bands/',
+        OrgDimensionBandListCreateAPIView.as_view(),
+        name='org-profiling-dimension-band-list-create',
+    ),
+    path(
+        '<int:org_id>/profiling/dimensions/<int:dimension_id>/bands/<int:band_id>/',
+        OrgDimensionBandDetailAPIView.as_view(),
+        name='org-profiling-dimension-band-detail',
+    ),
+    # Organization External Integrations: API Keys & Signed Webhooks (Task 4.6)
+    path(
+        '<int:org_id>/api-keys/',
+        OrgAPIKeyListCreateAPIView.as_view(),
+        name='org-api-key-list-create',
+    ),
+    path(
+        '<int:org_id>/api-keys/<int:key_id>/revoke/',
+        OrgAPIKeyRevokeAPIView.as_view(),
+        name='org-api-key-revoke',
+    ),
+    path(
+        '<int:org_id>/webhooks/',
+        OrgWebhookListCreateAPIView.as_view(),
+        name='org-webhook-list-create',
+    ),
+    path(
+        '<int:org_id>/webhooks/<int:webhook_id>/',
+        OrgWebhookDetailAPIView.as_view(),
+        name='org-webhook-detail',
+    ),
+    path(
+        '<int:org_id>/webhooks/<int:webhook_id>/test-ping/',
+        OrgWebhookTestPingAPIView.as_view(),
+        name='org-webhook-test-ping',
+    ),
+    path(
+        '<int:org_id>/webhooks/<int:webhook_id>/deliveries/',
+        OrgWebhookDeliveryListAPIView.as_view(),
+        name='org-webhook-delivery-list',
     ),
 ]

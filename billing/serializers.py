@@ -4,6 +4,7 @@ from rest_framework import serializers
 
 from exams.models import Exam, ExamEnrollment
 
+from .b2c_subscription_service import get_user_subscription_coverage
 from .models import Order, TryoutPackage, Voucher
 
 
@@ -111,7 +112,7 @@ class TryoutPackageSerializer(serializers.ModelSerializer):
         # Use prefetched exams when available to avoid N+1 COUNT queries
         return sum(1 for exam in obj.exams.all() if exam.is_active)
 
-    def _get_user_ownership_sets(self, user) -> tuple[set[int], set[int]]:
+    def _get_user_ownership_sets(self, user) -> tuple[set[int], set[int], bool, set[int], set[int]]:
         cache_key = f'_giras_pkg_ownership_{user.pk}'
         cached = self.context.get(cache_key)
         if cached is not None:
@@ -132,7 +133,14 @@ class TryoutPackageSerializer(serializers.ModelSerializer):
                 status=Order.Status.PAID,
             ).values_list('package_id', flat=True)
         )
-        result = (active_enrolled_exam_ids, paid_package_ids)
+        has_all_public, sub_pkg_ids, sub_cat_ids = get_user_subscription_coverage(user, now=now)
+        result = (
+            active_enrolled_exam_ids,
+            paid_package_ids,
+            has_all_public,
+            sub_pkg_ids,
+            sub_cat_ids,
+        )
         self.context[cache_key] = result
         return result
 
@@ -142,7 +150,19 @@ class TryoutPackageSerializer(serializers.ModelSerializer):
         if not user or not user.is_authenticated:
             return False
 
-        active_enrolled_exam_ids, paid_package_ids = self._get_user_ownership_sets(user)
+        (
+            active_enrolled_exam_ids,
+            paid_package_ids,
+            has_all_public,
+            sub_pkg_ids,
+            sub_cat_ids,
+        ) = self._get_user_ownership_sets(user)
+
+        if has_all_public or obj.id in sub_pkg_ids:
+            return True
+        if obj.category_id and obj.category_id in sub_cat_ids:
+            return True
+
         active_exam_ids = [exam.id for exam in obj.exams.all() if exam.is_active]
         if not active_exam_ids:
             return obj.id in paid_package_ids

@@ -30,6 +30,8 @@ def _is_response_answered(response: AttemptResponse | None) -> bool:
         return True
     if (response.answer_text or '').strip():
         return True
+    if any(str(v or '').strip() for v in (response.matching_answers or {}).values()):
+        return True
     return bool(list(response.selected_options.all()))
 
 

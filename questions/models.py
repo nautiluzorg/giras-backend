@@ -709,6 +709,7 @@ class QuestionOption(models.Model):
         related_name='options',
     )
     option_text = models.TextField()
+    match_target = models.TextField(blank=True, default='')
     media_url = models.CharField(max_length=500, blank=True)
     order = models.PositiveIntegerField()
     is_correct = models.BooleanField(default=False)
@@ -919,6 +920,7 @@ class QuestionVersionOption(models.Model):
         related_name='options',
     )
     option_text = models.TextField()
+    match_target = models.TextField(blank=True, default='')
     media_url = models.CharField(max_length=500, blank=True)
     order = models.PositiveIntegerField()
     is_correct = models.BooleanField(default=False)
@@ -1222,3 +1224,89 @@ class QuestionIssueReport(models.Model):
 
     def __str__(self):
         return f'Issue #{self.pk} ({self.issue_type} - {self.report_status})'
+
+
+class QuestionAsset(models.Model):
+    """Multi-media attachment (image, audio listening, PDF document) for stimuli or question versions."""
+
+    class AssetType(models.TextChoices):
+        IMAGE = 'IMAGE', 'Gambar'
+        AUDIO = 'AUDIO', 'Audio / Listening'
+        DOCUMENT = 'DOCUMENT', 'Dokumen / PDF'
+
+    organization = models.ForeignKey(
+        'organizations.Organization',
+        on_delete=models.SET_NULL,
+        related_name='question_assets',
+        null=True,
+        blank=True,
+    )
+    visibility = models.CharField(
+        max_length=20,
+        choices=ContentVisibility.choices,
+        default=ContentVisibility.PLATFORM_PUBLIC,
+    )
+    stimulus = models.ForeignKey(
+        QuestionStimulus,
+        on_delete=models.CASCADE,
+        related_name='assets',
+        null=True,
+        blank=True,
+    )
+    question_version = models.ForeignKey(
+        QuestionVersion,
+        on_delete=models.CASCADE,
+        related_name='assets',
+        null=True,
+        blank=True,
+    )
+    asset_type = models.CharField(
+        max_length=20,
+        choices=AssetType.choices,
+    )
+    title = models.CharField(max_length=200, blank=True, default='')
+    file_url = models.CharField(max_length=500)
+    storage_path = models.CharField(max_length=500, blank=True, default='')
+    mime_type = models.CharField(max_length=100, blank=True, default='')
+    file_size_bytes = models.PositiveBigIntegerField(default=0)
+    duration_seconds = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text='Durasi audio dalam detik (opsional untuk asset AUDIO).',
+    )
+    max_plays = models.PositiveSmallIntegerField(
+        default=0,
+        help_text='0 = tidak dibatasi; >0 membatasi berapa kali audio boleh diputar dalam 1 attempt.',
+    )
+    display_order = models.PositiveIntegerField(default=1)
+    rights_owner = models.CharField(max_length=200, blank=True, default='')
+    license_type = models.CharField(max_length=100, blank=True, default='')
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='uploaded_question_assets',
+        null=True,
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['display_order', 'id']
+        indexes = [
+            models.Index(
+                fields=['question_version', 'display_order'],
+                name='idx_qasset_qv_order',
+            ),
+            models.Index(
+                fields=['stimulus', 'display_order'],
+                name='idx_qasset_stim_order',
+            ),
+            models.Index(
+                fields=['organization', 'asset_type'],
+                name='idx_qasset_org_type',
+            ),
+        ]
+
+    def __str__(self):
+        label = self.title or self.asset_type
+        return f'Asset #{self.pk} ({self.asset_type}: {label})'
