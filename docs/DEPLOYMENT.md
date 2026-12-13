@@ -72,6 +72,8 @@ PAYMENT_PROVIDER=manual
 # Reverse Proxy HTTPS (Cloudflare / Caddy / Nginx host)
 SECURE_SSL_REDIRECT=True
 USE_X_FORWARDED_PROTO=True
+# Tetap False di Docker Compose karena Nginx melayani /media/ langsung dari volume backend_media:ro
+DJANGO_SERVE_MEDIA=False
 
 # Runtime Docker Compose
 VITE_API_BASE_URL=/api
@@ -146,7 +148,18 @@ Atau gunakan Nginx + Certbot (`certbot --nginx -d tryout.domainanda.id`) dan ara
 
 ---
 
-## 6. Backup Database Harian Otomatis
+## 6. Media Uploads (`/media/`) & Backup Harian Otomatis
+
+### Penyajian & Backup Media
+- Di `docker-compose.prod.yml`, volume `backend_media` di-mount ke container `backend` (`/app/media`, read-write) dan ke container `frontend` Nginx (`/app/media`, **read-only**).
+- Nginx melayani `/media/` (avatar WebP, gambar soal WebP, audio listening MP3/OGG/WAV/M4A/WebM dengan dukungan HTTP `Range`, dan lampiran PDF) secara langsung tanpa membebani Gunicorn, dengan batas upload `client_max_body_size 20m` (mendukung audio hingga 15 MB) dan penerusan `X-Forwarded-Proto` agar URL absolut tetap `https://...`.
+- Pastikan `backend_media` juga di-backup berkala bersama database MySQL, misalnya:
+  ```bash
+  docker run --rm -v giras-backend_backend_media:/data:ro -v /opt/giras/backups:/backup alpine \
+    tar czf /backup/giras_media_$(date +%Y%m%d).tar.gz -C /data .
+  ```
+
+### Backup Database MySQL Harian Otomatis
 
 Script [backup_mysql.sh](../scripts/backup_mysql.sh) sudah mendukung kompresi `gzip` dan retensi otomatis (default 14 hari).
 

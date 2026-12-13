@@ -1,7 +1,10 @@
+import re
+
 from django.conf import settings
-from django.conf.urls.static import static
 from django.contrib import admin
-from django.urls import include, path
+from django.http import Http404
+from django.urls import include, path, re_path
+from django.views.static import serve
 from drf_spectacular.views import (
     SpectacularAPIView,
     SpectacularRedocView,
@@ -38,5 +41,14 @@ urlpatterns = [
     path('api/', include('questions.urls')),
 ]
 
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+def _serve_media(request, path: str):
+    if not settings.SERVE_MEDIA:
+        raise Http404('Media serving via Django is disabled; serve /media/ via Nginx or CDN.')
+    return serve(request, path, document_root=settings.MEDIA_ROOT)
+
+
+if '://' not in settings.MEDIA_URL:
+    _media_prefix = re.escape(settings.MEDIA_URL.lstrip('/'))
+    urlpatterns += [
+        re_path(rf'^{_media_prefix}(?P<path>.*)$', _serve_media, name='serve-media'),
+    ]

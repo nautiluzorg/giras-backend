@@ -312,6 +312,11 @@ STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
+# Ensure uploaded media files/directories are readable by the Nginx container via shared volume
+FILE_UPLOAD_PERMISSIONS = 0o644
+FILE_UPLOAD_DIRECTORY_PERMISSIONS = 0o755
+# In production, Nginx serves MEDIA_ROOT directly from the shared volume; keep False unless standalone
+SERVE_MEDIA = _get_bool_env('DJANGO_SERVE_MEDIA', default=DEBUG)
 
 STORAGES = {
     'default': {
