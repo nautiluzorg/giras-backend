@@ -16,3 +16,14 @@ db.sqlite3
 media/
 staticfiles/
 backups/
+
+# Python virtual environments
+.venv/
+venv/
+
+# Python development caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/

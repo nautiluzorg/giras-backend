@@ -679,7 +679,7 @@ class QuestionMetadataAPIView(APIView):
         api_key = getattr(settings, 'GEMINI_API_KEY', '') or os.getenv('GEMINI_API_KEY', '')
         ai_model = (
             getattr(settings, 'GEMINI_MODEL', '')
-            or os.getenv('GEMINI_MODEL', 'gemini-2.5-flash')
+            or os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite')
         )
         return Response(
             QuestionMetadataResponseSerializer({

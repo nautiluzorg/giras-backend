@@ -57,7 +57,7 @@ EMAIL_USE_TLS=True
 
 # Opsional: AI Question Generator, Observability & Anti-Abuse Throttling
 GEMINI_API_KEY=<kunci-google-ai-studio>
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 SENTRY_DSN=
 SLOW_REQUEST_THRESHOLD_MS=1000
 THROTTLE_RATE_LOGIN=20/min

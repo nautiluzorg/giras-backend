@@ -188,7 +188,7 @@ CSRF_TRUSTED_ORIGINS = _get_list_env('CSRF_TRUSTED_ORIGINS')
 
 # AI Provider
 GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', '')
-GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-2.5-flash')
+GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite')
 
 # Background tasks ('sync' or 'thread')
 ASYNC_TASK_MODE = os.getenv('ASYNC_TASK_MODE', 'sync')
@@ -377,3 +377,6 @@ if SENTRY_DSN and 'test' not in sys.argv:
         )
     except ImportError:
         pass
+
+# Default primary key type (sesuai histori migration GIRAS).
+DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'

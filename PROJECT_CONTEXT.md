@@ -2,10 +2,10 @@
 
 Catatan konteks terkini project agar pekerjaan, pengembangan lanjutan, dan deployment dapat langsung dilanjutkan pada sesi berikutnya tanpa kehilangan konteks.
 
-- **Tanggal catatan terakhir**: 2026-12-12
+- **Tanggal catatan terakhir**: 2026-12-29 (pagi — sesi selesai, siap lanjut)
 - **Branch**: `main`
-- **Root backend**: `/home/androidlinux/PROJECT GIRAS/giras-backend` (commit lokal terbaru `4e78d7f` — seluruh Fase 1–4 selesai & ter-commit lokal di `main`, belum di-push)
-- **Sibling frontend**: `/home/androidlinux/PROJECT GIRAS/giras-frontend` (commit lokal terbaru `a29f0f2` — seluruh Fase 1–4 selesai & ter-commit lokal di `main`, belum di-push)
+- **Root backend**: `~/PROJECTS/GIRAS/giras-backend` (commit lokal terbaru `708198b` — **153/153 test OK** + **uncommitted** update default model `GEMINI_MODEL=gemini-3.5-flash-lite` & `PROJECT_CONTEXT.md`, belum di-push)
+- **Sibling frontend**: `~/PROJECTS/GIRAS/giras-frontend` (commit lokal terbaru `2b5357d` + **uncommitted WIP** Multi-Page Publik & Unified `TopNavbar`, belum di-push)
 - **Dokumen Sumber Kebenaran**:
   - `AGENTS.md` (aturan kerja, larangan hard-code, aturan Bagian 14, wajib rencana + persetujuan sebelum implementasi)
   - `docs/REFERENSI_GIRAS.md` (v1.0 — arah produk, katalog ujian, skema data, roadmap Fase 1–4, kepatuhan klaim Bagian 14)
@@ -26,10 +26,67 @@ Catatan konteks terkini project agar pekerjaan, pengembangan lanjutan, dan deplo
 | **Fase 4 — Specialized Assessment** | ✅ **100% Selesai** (Tasks `4.1`–`4.6`, **148/148 test OK**, rollback 13 migrasi Fase 4 OK) | ✅ **100% Selesai** (Tasks `FE-4.1`–`FE-4.3`, **21/21 file, 59/59 Vitest OK**, `lint`/`build` 0 error) |
 
 ### Cara Melanjutkan di Sesi Berikutnya
-1. Seluruh **Roadmap Fase 1–4 (Core, Institutional B2B, Corporate & Training, dan Specialized Assessment)** sudah **100% selesai, terverifikasi, dan ter-commit lokal** di Backend (`4e78d7f`, **148/148 test OK**, `ruff`/`check`/`makemigrations --check`/`spectacular --validate` 0 error, seluruh migrasi rollback-verified) maupun Frontend (`a29f0f2`, **21/21 file, 59/59 Vitest OK**, `eslint`/`tsc`/`vite build` 0 error). Kedua repo belum di-push ke remote.
-2. Langkah berikutnya yang direkomendasikan: **Production Hardening & Go-Live Prep** (durable task queue Celery/Redis, observability/Prometheus, backup media + uji restore berkala, UAT konten & load test produksi) atau `git push` bila sudah disetujui eksplisit oleh user.
-3. Tetap patuhi `AGENTS.md`: tulis rencana detail dulu → tunggu persetujuan user → implementasi per task kecil → verifikasi penuh (`ruff`/`check`/`makemigrations --check`/uji rollback/`spectacular --validate`/`test` untuk BE; `lint`/`test`/`build` untuk FE).
-4. Jangan melakukan `git push` kecuali diminta eksplisit oleh user.
+1. **Verifikasi & Commit Lokal Update Model Google AI Studio (`giras-backend` — uncommitted)**:
+   - Pastikan server lokal `manage.py runserver` sudah di-restart agar `GEMINI_MODEL=gemini-3.5-flash-lite` di `.env` aktif di proses server, lalu uji generate 5 soal dari `http://localhost:5173/staff/ai-generation` (login `author_demo` atau `admin_demo`) dan cek alur `DRAFT → PENDING_REVIEW → APPROVED → PUBLISHED` di `/staff/questions`.
+   - Jika sudah oke: jalankan full verifikasi backend (`ruff`/`check`/`makemigrations --check`/`spectacular --validate`/`test`) lalu buat **commit lokal** untuk perubahan model default (`config/settings.py`, `questions/views.py`, `questions/services/providers/google_ai_studio.py`, `.env.example`, `docs/DEPLOYMENT.md`, `PROJECT_CONTEXT.md`). *(Opsional: jalankan `chmod 600 .env` untuk memperketat permission file lokal.)*
+2. **Lanjutkan & Finalisasi WIP Frontend (`giras-frontend` working tree — belum di-commit)**:
+   - Konfirmasi ke user apakah perbaikan pergeseran horizontal navbar saat pindah `Solusi → Masuk` (`html { overflow-y: scroll; }` di `src/index.css` & `fontWeight: 700` konstan di `src/layouts/PublicNavLinks.tsx`) sudah 100% stabil di browser.
+   - Jika sudah oke: hapus file legacy tidak terpakai `src/layouts/AppHeader.tsx`, jalankan full verifikasi (`npm run lint && npm test && npm run build`), lalu buat **commit lokal** di `giras-frontend` (JANGAN `git push` tanpa izin eksplisit).
+3. **Diskusi Arsitektur Tertunda (ditunda sesuai permintaan user)**:
+   - Evaluasi apakah perlu menambah model/field opsional **`GradeLevel` (Tingkat Kelas 1–12)** sebagai anak `EducationLevel` untuk segmen Sekolah (SD/SMP/SMA) agar filter kurikulum/katalog mendukung *Jenjang → Kelas → Mapel (`Subject`) → Bab (`Topic`) → Sub-bab (`Subtopic`)* secara eksplisit, sementara tetap `null`/tersembunyi untuk segmen CPNS/PPPK/Corporate (atau cukup memakai `EducationLevel` granular / `Tag` yang sudah ada).
+4. **Roadmap Penguatan Backend (Production Hardening — bila diminta nanti)**:
+   - ✅ **Tahap 1 (Pre-Launch Media)** selesai (`BE: 708198b`, `FE: 2b5357d`) — tinggal uji live container (`nginx -t` & HTTP `Range`) ketika Docker daemon aktif.
+   - ⏳ **Tahap 2 (Production Hardening)**: durable task queue Celery + Redis (mengganti `threading.Thread` di `config/tasks.py`), cron retensi `purge_expired_operational_logs`, observability (Sentry + Prometheus metrics), penguatan SSRF redirect saat delivery webhook, dan pemisahan dependensi `prod`/`dev`.
+   - ⏳ **Tahap 3 (Scale-Up)**: migrasi media ke S3/R2/GCS + Signed URL, upgrade ke Django 6.2 LTS, pisah step `migrate` untuk multi-replica, dan read-replica MySQL / ASGI selektif bila beban tryout serentak meningkat.
+5. **Status Fondasi Proyek**: Seluruh **Roadmap Fase 1–4** + **Foto Profil Peserta (Avatar)** + **Font Poppins** + **Audit Frontend Batch 1–3** + **Perbaikan Serving `/media/` Produksi** sudah selesai, terverifikasi, dan ter-commit lokal di Backend (`708198b`, **153/153 test OK**, `ruff`/`check`/`makemigrations --check`/`spectacular --validate` 0 error, seluruh migrasi rollback-verified) maupun Frontend (`2b5357d`, **22/22 file, 61/61 Vitest OK**, `eslint`/`tsc`/`vite build` 0 error). Kedua repo belum di-push ke remote.
+6. Tetap patuhi `AGENTS.md`: tulis rencana detail dulu → tunggu persetujuan user → implementasi per task kecil → verifikasi penuh (`ruff`/`check`/`makemigrations --check`/uji rollback/`spectacular --validate`/`test` untuk BE; `lint`/`test`/`build` untuk FE). Jangan pernah `git push` tanpa permintaan eksplisit user.
+
+---
+
+## Pekerjaan Pasca Fase 4 (Update Terakhir 2026-12-29 Pagi)
+
+### 1. Foto Profil Peserta (Avatar) — ✅ Committed (`BE: 8b1a970`, `FE: b7430a8`)
+- **Backend**: Tambah `ParticipantProfile.avatar_url` & `avatar_storage_path` (`accounts 0016`, rollback-verified), `accounts/avatar_service.py` (validasi image, auto-crop/resize 400×400 WebP, hapus EXIF), endpoint `POST/DELETE /api/auth/me/avatar/`, pembersihan file lama otomatis saat ganti/hapus/anonimisasi UU PDP, ikut diekspor di `GET /api/auth/me/export-data/`. Total test BE naik menjadi **151/151 OK**.
+- **Frontend**: Upload & hapus foto profil di `ProfilePage.tsx`, tampil di `TopNavbar.tsx`, unit test `ProfileAvatar.test.tsx`.
+
+### 2. Tipografi Poppins & Audit Frontend Lengkap (Batch 1–3) — ✅ Committed (`FE: b7430a8`)
+- **Font Utama Poppins**: Self-hosted via `@fontsource/poppins` (latin 400–900) di `src/main.tsx`, `src/theme/typography.ts`, `src/index.css`.
+- **Audit Frontend & Perbaikan Batch 1–3**:
+  - **Batch 1 (P0)**: Perbaiki mismatch kontrak API (`CreateInvitationDialog` `stage_id`/`exam_id`, `ExamManagementPage` `AssessmentStatus`, `reviewOrgQuestion` `*_score`/`REVISION_REQUIRED`), hapus klaim `"simulasi CAT BKN"` dari `index.html`, perbaiki progress bar linear & konflik shortcut keyboard di `ExamAttemptPage`, hardening race condition JWT refresh & `FormData` Content-Type di `axios.ts`/`authStore.ts`/`env.ts`.
+  - **Batch 2 (P1)**: Layout full-width untuk `ProfilePage` & `OrdersPage`, hapus padding ganda di `ExamListPage`, horizontal scroll tabel mobile, perbaikan responsive tablet/CTA landing, tambah `NotFoundPage` (`path: '*'`), role guard di `DashboardPage`/`B2CSubscriptionSection`/`OrgProctorMonitorPage`/`OrgSubscriptionPage`, perbaiki error/empty state & istilah non-dev Indonesia.
+  - **Batch 3 (P2)**: Konfigurasi `QueryProvider` (`staleTime: 30_000`, `refetchOnWindowFocus: false`, no 4xx retry), normalisasi query key `useExams`, lazy-load KaTeX di `MathText.tsx` (`260.7 kB → 2.28 kB`), `manualChunks` di `vite.config.ts` (`index` `338 kB → 75 kB`), pindahkan `@tanstack/react-query-devtools` ke `devDependencies`, hardening `public/sw.js` (`giras-static-v2`) & `ErrorBoundary` (inline + `ChunkLoadError`), peningkatan CBT a11y, serta komponen reusable `ConfirmDialog.tsx`.
+  - Verifikasi commit `b7430a8`: `eslint` 0 error, **22/22 file / 61/61 Vitest OK**, `tsc -b && vite build` 0 error.
+
+### 3. Multi-Page Public Architecture & Unified Fixed `TopNavbar` — 🚧 WIP (Uncommitted di `giras-frontend`)
+- **Pemecahan Landing Page menjadi Multi-Page** (perpindahan antar menu langsung ganti halaman, bukan smooth-scroll 1 halaman):
+  - File baru: `src/app/pages/FeaturesPage.tsx` (`/fitur`), `src/app/pages/CategoriesPage.tsx` (`/kategori`, dinamis via `useCatalogTaxonomy()` → link `/packages?category=...`), `src/app/pages/SolutionsPage.tsx` (`/solusi`).
+  - `src/app/pages/LandingPage.tsx` (`/`) diringkas khusus hero & ringkasan (`46.5 kB → 20.4 kB`).
+  - `src/app/pages/ProductCatalogPage.tsx` (`/packages`) membaca query param `?search=` dan `?category=`.
+  - `src/app/pages/LoginPage.tsx` & `RegisterPage.tsx` otomatis `<Navigate to="/app" replace />` bila user sudah login.
+- **Unified `TopNavbar` Identik di Halaman Publik & Dashboard**:
+  - File baru: `src/layouts/publicNav.ts` (`PUBLIC_NAVBAR_HEIGHT = 72`, `PUBLIC_NAV_ITEMS`), `src/layouts/BrandLogo.tsx`, `src/layouts/PublicNavLinks.tsx`, `src/layouts/PublicFooter.tsx`, `src/layouts/PublicLayout.tsx`, `src/layouts/TopNavbar.tsx`.
+  - Satu komponen `TopNavbar` (`position: fixed`, tinggi `72px`, `zIndex: 1201`, inner container `maxWidth: 1480`) dipakai identik di `PublicLayout` dan `AppLayout`: kiri = Logo GIRAS + 5 menu (`Beranda`, `Paket Ujian`, `Fitur`, `Kategori`, `Solusi`), kanan = Search `TextField` (logged-in → `/exams?search=...`, guest → `/packages?search=...`) + CTA `Masuk`/`Daftar Gratis` (guest) atau `Dashboard` + pill Nama/Role/Avatar `34px` + Logout (logged-in).
+  - `AppSidebar.tsx` desktop drawer dimulai di `top: 72px` tanpa logo duplikat; `AuthLayout.tsx` menggunakan `minHeight: calc(100vh - 72px)`.
+  - **Fix pergeseran horizontal navbar** (`Solusi → Masuk`): `html { overflow-y: scroll; }` + `overflow-x: clip` di `src/index.css` dan `fontWeight: 700` konstan + `inset` box-shadow di `src/layouts/PublicNavLinks.tsx`.
+  - **Status verifikasi terakhir**: `npm run lint && npm run build` lulus (exit code 0). Menunggu konfirmasi visual user di browser, penghapusan legacy `src/layouts/AppHeader.tsx`, full `npm test`, dan commit lokal.
+
+### 4. Catatan Diskusi Domain: Sekolah vs CPNS (Untuk Referensi Sesi Berikutnya)
+- Backend saat ini sudah mendukung **Sekolah** (`SD/SMP/SMA_SMK`, `UJIAN_SEKOLAH`, `TKA`, `UTBK`, `ClassGroup` rombel kelas, `Subject` Mapel → `Topic` Bab → `Subtopic` Sub-bab) **sekaligus CPNS** (`CPNS`, `PPPK`, `KEDINASAN`, TWK/TIU/TKP skor 1–5) karena seluruh relasi taksonomi di `questions/models.py` bersifat opsional (`null=True, blank=True`) dan dinamis.
+- Catatan celah kecil yang baru dibahas: belum ada model terpisah **`GradeLevel` (Kelas 1–12)** sebagai anak dari `EducationLevel`. Opsi penambahan `GradeLevel` opsional akan dibahas bersama user pada sesi berikutnya.
+
+### 5. Perbaikan Serving `/media/` Produksi & Hardening Nginx (Tahap 1) — ✅ Committed (`BE: 708198b`, `FE: 2b5357d`)
+- **Backend (`708198b`)**:
+  - Tambah `FILE_UPLOAD_PERMISSIONS = 0o644`, `FILE_UPLOAD_DIRECTORY_PERMISSIONS = 0o755`, dan `SERVE_MEDIA = _get_bool_env('DJANGO_SERVE_MEDIA', default=DEBUG)` di `config/settings.py` serta handler `_serve_media` di `config/urls.py` (`404` saat `SERVE_MEDIA=False` di produksi agar Gunicorn tidak melayani media; aktif opsional untuk mode standalone).
+  - Mount `backend_media:/app/media:ro` pada service `frontend` (Nginx) di `docker-compose.prod.yml`, update `.env.example` & `docs/DEPLOYMENT.md` (termasuk panduan backup volume `backend_media`).
+  - Tambah unit test `config/test_media_production.py` (upload & akses avatar WebP, gambar soal WebP, audio listening MP3, dan PDF dengan `DEBUG=False` + `SECURE_SSL_REDIRECT=True` + `HTTP_X_FORWARDED_PROTO=https`, verifikasi URL HTTPS, permission `0o644`, dan perilaku `SERVE_MEDIA=False` vs `True`). Total test BE naik menjadi **153/153 OK**; `docker compose config --quiet` lulus.
+- **Frontend (`2b5357d`)**:
+  - Update `nginx/default.conf`: pisahkan `location ^~ /media/` (`root /app; autoindex off; try_files $uri =404;` + dukungan native HTTP `Range` + cache 7 hari + header keamanan lengkap), naikkan `client_max_body_size 20m;` (mendukung audio hingga 15 MB), dan pertahankan header `X-Forwarded-Proto` dari proxy HTTPS di depannya via `map $http_x_forwarded_proto $forwarded_proto`.
+  - *Catatan*: Docker daemon lokal sedang tidak aktif saat verifikasi, jadi uji live `nginx -t` / HTTP `Range` container dilakukan saat Docker daemon dinyalakan di host/staging.
+
+### 6. Aktivasi Google AI Studio & Upgrade Model Default ke `gemini-3.5-flash-lite` — 🚧 Uncommitted di `giras-backend`
+- **API Key & Keamanan**: `GEMINI_API_KEY` sudah diisi user di `giras-backend/.env`, terkonfirmasi ter-load ke `settings.GEMINI_API_KEY`, ter-ignore di `.gitignore` & `.dockerignore`, serta tidak pernah masuk histori Git.
+- **Perbaikan Deprecation `gemini-2.5-flash` (`404 NOT_FOUND`)**: Google AI Studio menonaktifkan `gemini-2.5-flash` untuk user baru dan merekomendasikan `gemini-3.5-flash-lite`.
+- **Update Kode & Verifikasi**: Default `GEMINI_MODEL` diperbarui ke `gemini-3.5-flash-lite` di `.env`, `.env.example`, `config/settings.py`, `questions/views.py`, `questions/services/providers/google_ai_studio.py`, dan `docs/DEPLOYMENT.md`. Uji live `generate_content` dengan `GeneratedQuestionBatchSchema` mengembalikan **`HTTP 200 OK`** (`parsed_count = 1`); `ruff check .`, `manage.py check`, dan `questions.tests` (**25/25 OK**) lulus. Menunggu uji generate 5 soal dari UI setelah restart `runserver` dan commit lokal di sesi berikutnya.
 
 ---
 
@@ -57,7 +114,7 @@ Catatan konteks terkini project agar pekerjaan, pengembangan lanjutan, dan deplo
 ## Ringkasan Arsitektur Backend (Django 6.1 + DRF 3.18 + MySQL 8.0)
 
 - **`config`**: JWT auth (username/email + token blacklist), RBAC 4 role global (`Participant`, `Author`, `Reviewer`, `Admin`), rate throttling, OpenAPI 3 (`drf-spectacular`), server-side pagination, background tasks, Redis versioned cache, `RequestIDAndTimingMiddleware`, WhiteNoise, `/api/health/` & `/api/health/ready/`.
-- **`accounts`**: Registrasi publik & `ParticipantProfile` (`education_level`, `target_exam_category`, `must_change_password`, `allow_public_ranking` writable via `PATCH /api/auth/me/`), verifikasi email, reset/ubah password, penonaktifan & anonimisasi UU PDP, **Export Data Pribadi JSON / Hak Portabilitas UU PDP** (`GET /api/auth/me/export-data/`), **Retention Command** (`manage.py purge_expired_operational_logs`), serta **Central `AuditLog`** (`GET /api/admin/audit-logs/`).
+- **`accounts`**: Registrasi publik & `ParticipantProfile` (`education_level`, `target_exam_category`, `must_change_password`, `allow_public_ranking` writable via `PATCH /api/auth/me/`, serta `avatar_url`/`avatar_storage_path` 400×400 WebP via `POST/DELETE /api/auth/me/avatar/`), verifikasi email, reset/ubah password, penonaktifan & anonimisasi UU PDP (+ cleanup file avatar), **Export Data Pribadi JSON / Hak Portabilitas UU PDP** (`GET /api/auth/me/export-data/`), **Retention Command** (`manage.py purge_expired_operational_logs`), serta **Central `AuditLog`** (`GET /api/admin/audit-logs/`).
 - **`organizations`** *(Fase 2 + Fase 3 roles + Fase 4 Integrasi)*: `Organization`, `OrganizationBranch`, `OrganizationMember` (7 role: `ORG_ADMIN`, `PRINCIPAL`, `TEACHER`, `PROCTOR`, `HR_RECRUITER`, `TRAINER`, `STUDENT`), `ClassGroup`, `ClassGroupMember`, RBAC scoped (`IsOrgMember`, `IsOrgStaff`, `IsOrgTeachingStaff`, `IsOrgReportingRole`, `IsOrgHRStaff`, `IsOrgTrainerStaff`, `IsOrgAdmin`), bulk CSV import anggota, **API Keys SHA-256 & Signed Webhooks (`HMAC-SHA256` + SSRF guard HTTPS-only)** (`OrganizationAPIKey`, `OrganizationWebhookEndpoint`, `WebhookDeliveryLog`), dan security hardening tests.
 - **`corporate`** *(Fase 3, Tasks `3.1`–`3.3`)*:
   - `JobRequisition`, `RecruitmentStage` (`CBT_EXAM`, `TECHNICAL_CASE`, `INTERVIEW`, `PRACTICAL`, `PORTFOLIO`), `CandidateApplication`, CSV bulk import kandidat (`corporate/services.py`, `corporate/views.py`).
@@ -84,7 +141,8 @@ Catatan konteks terkini project agar pekerjaan, pengembangan lanjutan, dan deplo
 GET  /api/health/ | /api/health/ready/
 GET  /api/schema/ | /api/docs/ | /api/redoc/
 POST /api/auth/register/ | token/ | token/refresh/ | logout/
-GET/PATCH /api/auth/me/                                    (termasuk must_change_password, allow_public_ranking)
+GET/PATCH /api/auth/me/                                    (termasuk must_change_password, allow_public_ranking, avatar_url)
+POST/DELETE /api/auth/me/avatar/                           (Upload WebP 400x400 + EXIF strip / hapus foto profil peserta)
 GET  /api/auth/me/export-data/                             (Hak Portabilitas Data UU PDP — throttled + AuditLog)
 POST /api/auth/verify-email/ | resend-verification/ | password-reset/ | password-reset/confirm/ | change-password/ | deactivate-account/
 GET  /api/admin/audit-logs/
@@ -209,16 +267,16 @@ POST /api/invitations/<token>/start/                       (Publik/Auth throttle
 
 ### Backend (`giras-backend`)
 ```bash
-myvenv/bin/ruff check .
-myvenv/bin/python manage.py check
-myvenv/bin/python manage.py makemigrations --check --dry-run
-myvenv/bin/python manage.py spectacular --validate --file /dev/null
-myvenv/bin/python manage.py test --noinput   # 148/148 OK
+.venv/bin/ruff check .
+.venv/bin/python manage.py check
+.venv/bin/python manage.py makemigrations --check --dry-run
+.venv/bin/python manage.py spectacular --validate --file /dev/null
+.venv/bin/python manage.py test --noinput   # 153/153 OK
 ```
 
 ### Frontend (`../giras-frontend`)
 ```bash
 npm run lint    # ESLint 0 error
-npm run test    # Vitest (saat ini 21/21 file, 59/59 tests OK)
+npm run test    # Vitest (saat ini 22/22 file, 61/61 tests OK)
 npm run build   # tsc -b && vite build
 ```

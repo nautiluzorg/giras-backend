@@ -107,7 +107,7 @@ def create_google_ai_generation_run(
     resolved_model = (
         model_name
         or getattr(settings, 'GEMINI_MODEL', '')
-        or os.getenv('GEMINI_MODEL', 'gemini-2.5-flash')
+        or os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite')
     )
     system_prompt, user_prompt, resolved_template_version = build_generation_prompt(
         form_input,
